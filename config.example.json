@@ -6,6 +6,10 @@
     "port": 8080,
     "username": "admin"
   },
+  "import": {
+    "_comment": "CSV 匯入與 NetBox 同步要納入的 Role 名稱；空陣列 = 不篩 Role（全部納入，慎用）。",
+    "roles": ["SD-WAN Router", "Core Router", "Collapsed Core Router"]
+  },
   "manual_targets": [],
   "measure": {
     "interval_seconds": 60,
@@ -19,7 +23,7 @@
   "netbox": {
     "base_url": "https://netbox.example.com",
     "enabled": false,
-    "role_slug": "sd-wan-router",
+    "_comment_role": "同步的 Role 由 import.roles 決定（自動轉 slug）；需要手動指定時加 role_slugs 陣列。",
     "status": "active",
     "sync_interval_minutes": 360,
     "token": "在這裡填你的 NetBox API token",

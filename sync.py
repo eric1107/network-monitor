@@ -1,9 +1,12 @@
 """Target 來源：NetBox API 同步、NetBox CSV 匯入、手動清單。
 
-篩選規則（規格定版）：
-  Role = SD-WAN Router AND Status = Active AND IP 非空
-  含 Cloud Site（group_region_tag 標 Cloud 或依 Tags）；雙機都保留不去重。
+篩選規則：
+  Role 在設定 roles 清單內（預設 SD-WAN Router / Core Router /
+  Collapsed Core Router，config.json 的 import.roles 可調）
+  AND Status = Active AND IP 非空；雙機都保留不去重。
 """
+
+DEFAULT_ROLES = ["SD-WAN Router", "Core Router", "Collapsed Core Router"]
 
 import csv
 import io
@@ -31,12 +34,18 @@ def _region_tag(tags):
 
 # ---------- NetBox API ----------
 
-def fetch_netbox_targets(cfg):
-    """從 NetBox API 拉 SD-WAN Router 清單，回傳 target dict 清單。"""
+def _role_slug(role_name):
+    return role_name.lower().replace(" ", "-")
+
+
+def fetch_netbox_targets(cfg, roles=None):
+    """從 NetBox API 拉指定 Role 清單（可多個），回傳 target dict 清單。"""
     base = cfg["base_url"].rstrip("/")
-    role = cfg.get("role_slug", "sd-wan-router")
     status = cfg.get("status", "active")
-    url = (f"{base}/api/dcim/devices/?role={role}&status={status}"
+    role_slugs = cfg.get("role_slugs") or [
+        _role_slug(r) for r in (roles or DEFAULT_ROLES)]
+    role_param = "&".join(f"role={s}" for s in role_slugs)
+    url = (f"{base}/api/dcim/devices/?{role_param}&status={status}"
            f"&limit=1000")
     headers = {
         "Authorization": f"Token {cfg['token']}",
@@ -74,8 +83,10 @@ def fetch_netbox_targets(cfg):
 
 # ---------- NetBox CSV 匯入 ----------
 
-def parse_netbox_csv(text):
-    """解析 NetBox export CSV。注意：有兩個同名 Owner 欄位，用位置解析、忽略 Owner。"""
+def parse_netbox_csv(text, roles=None):
+    """解析 NetBox export CSV。注意：有兩個同名 Owner 欄位，用位置解析、忽略 Owner。
+    roles 為要納入的 Role 名稱清單（None 用 DEFAULT_ROLES）；空清單 = 不篩 Role。"""
+    allowed = None if roles == [] else set(roles or DEFAULT_ROLES)
     reader = csv.reader(io.StringIO(text))
     rows = list(reader)
     if not rows:
@@ -98,7 +109,7 @@ def parse_netbox_csv(text):
             continue
         role = get(row, "Role")
         status = get(row, "Status")
-        if role and "SD-WAN" not in role:
+        if allowed is not None and role and role not in allowed:
             continue
         if status and status.lower() != "active":
             continue

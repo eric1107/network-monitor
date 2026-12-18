@@ -51,7 +51,8 @@ def do_netbox_sync(store, cfg):
     if not cfg["netbox"].get("enabled"):
         return False
     try:
-        targets = sync_mod.fetch_netbox_targets(cfg["netbox"])
+        targets = sync_mod.fetch_netbox_targets(
+            cfg["netbox"], roles=cfg.get("import", {}).get("roles"))
     except Exception as e:  # 網路/認證錯誤不讓主程式掛掉
         log(f"NetBox 同步失敗：{e}")
         return False
@@ -97,7 +98,8 @@ def main():
 
     if args.import_csv:
         with open(args.import_csv, encoding="utf-8-sig") as f:
-            targets = sync_mod.parse_netbox_csv(f.read())
+            targets = sync_mod.parse_netbox_csv(
+                f.read(), roles=cfg.get("import", {}).get("roles"))
         store.upsert_targets(targets, source="csv")
         log(f"CSV 匯入完成：{len(targets)} 台 target")
         return 0
