@@ -29,6 +29,7 @@ tr:hover{background:#1c1c1c} a{color:#9cf;text-decoration:none}
 .dot{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:8px;vertical-align:-1px}
 .dot.green{background:#3d3}.dot.yellow{background:#fc3}.dot.red{background:#f44}.dot.gray{background:#666}
 .arrow{display:inline-block;width:14px;color:#888}
+canvas.mini{width:180px;height:36px;background:#181818;vertical-align:middle}
 </style></head><body>
 <h1>DC–Branch 網路監控</h1>
 <div class="summary" id="summary">載入中…</div>
@@ -48,6 +49,23 @@ function siteLight(devices){
   return 'yellow';
 }
 const expanded=new Set();  // 記住展開的 Site，自動更新時不收合
+// 迷你趨勢圖（最近 3 小時）：中位數線 + 掉包紅底，點圖進大圖頁
+function drawMini(cv,pts){
+  const dpr=devicePixelRatio||1,W=180,H=36;
+  cv.width=W*dpr;cv.height=H*dpr;
+  const ctx=cv.getContext('2d');ctx.scale(dpr,dpr);
+  if(!pts||!pts.length){ctx.fillStyle='#555';ctx.font='10px sans-serif';ctx.fillText('無數據',4,20);return;}
+  const now=Date.now()/1000,t0=now-3*3600;
+  let ymax=10;pts.forEach(p=>{if(p[1]!=null)ymax=Math.max(ymax,p[1]);});
+  ymax*=1.15;
+  const X=ts=>(ts-t0)/(3*3600)*W, Y=v=>H-2-(H-6)*v/ymax;
+  pts.forEach(p=>{ if(p[2]>=20){ctx.fillStyle=p[2]>=50?'rgba(255,60,60,.35)':'rgba(255,210,60,.3)';
+    ctx.fillRect(X(p[0]),0,Math.max(2,W/36),H);} });
+  ctx.beginPath();let started=false;
+  pts.forEach(p=>{ if(p[1]==null){started=false;return;}
+    const x=X(p[0]),y=Y(p[1]); started?ctx.lineTo(x,y):ctx.moveTo(x,y); started=true; });
+  ctx.strokeStyle='#6af';ctx.lineWidth=1.2;ctx.stroke();
+}
 function toggleSite(key){
   expanded.has(key)?expanded.delete(key):expanded.add(key);
   document.querySelectorAll(`tr[data-site="${CSS.escape(key)}"]`).forEach(tr=>{
@@ -56,7 +74,8 @@ function toggleSite(key){
   if(arrow) arrow.textContent=expanded.has(key)?'▾':'▸';
 }
 async function load(){
-  const r = await fetch('/api/status'); const d = await r.json();
+  const [r,rm] = await Promise.all([fetch('/api/status'),fetch('/api/mini')]);
+  const d = await r.json(); const mini = await rm.json();
   const th = d.threshold;
   let crit=0,warn=0,ok=0,nodata=0;
   d.targets.forEach(t=>{
@@ -91,7 +110,7 @@ async function load(){
       return la!==lb?la-lb:a.localeCompare(b);});
     const devCount=siteNames.reduce((n,s)=>n+sites[s].length,0);
     html+=`<h2>${g}（${siteNames.length} 個 Site、${devCount} 台）</h2><table>
-      <tr><th>Site / 設備</th><th>IP</th><th>延遲中位數</th><th>min–max</th><th>掉包</th><th>型號</th></tr>`;
+      <tr><th>Site / 設備</th><th>IP</th><th>延遲中位數</th><th>min–max</th><th>掉包</th><th>最近 3 小時</th><th>型號</th></tr>`;
     for(const s of siteNames){
       const devs=[...sites[s]].sort((a,b)=>
         (reachable(a)===reachable(b))?a.name.localeCompare(b.name):(reachable(a)?1:-1));
@@ -105,7 +124,7 @@ async function load(){
           <span style="color:#888;font-weight:400">（${up}/${devs.length} 台連通）</span></td>
         <td></td>
         <td class="${cls(isFinite(best)?best:null,th.latency_warn_ms,th.latency_crit_ms)}">${isFinite(best)?best.toFixed(1)+' ms（最佳）':'—'}</td>
-        <td></td><td></td><td></td></tr>`;
+        <td></td><td></td><td></td><td></td></tr>`;
       for(const t of devs){
         html+=`<tr class="device-row" data-site="${key}" style="display:${isOpen?'':'none'}">
           <td><span class="dot ${t.loss_pct==null?'gray':(reachable(t)?'green':'red')}"></span><a href="/target?id=${t.id}">${t.name}</a></td>
@@ -113,12 +132,15 @@ async function load(){
           <td class="${cls(t.median_ms,th.latency_warn_ms,th.latency_crit_ms)}">${fmt(t.median_ms,' ms')}</td>
           <td>${fmt(t.min_ms,'')}–${fmt(t.max_ms,' ms')}</td>
           <td class="${cls(t.loss_pct,th.loss_warn_pct,th.loss_crit_pct)}">${fmt(t.loss_pct,' %')}</td>
+          <td><a href="/target?id=${t.id}"><canvas class="mini" data-mini="${t.id}"></canvas></a></td>
           <td>${t.device_model||''}</td></tr>`;
       }
     }
     html+='</table>';
   }
   document.getElementById('content').innerHTML=html;
+  document.querySelectorAll('canvas[data-mini]').forEach(cv=>
+    drawMini(cv,mini[cv.dataset.mini]));
 }
 load(); setInterval(load,60000);
 </script></body></html>"""
@@ -128,75 +150,100 @@ TARGET_HTML = """<!DOCTYPE html>
 <title>趨勢圖</title>
 <style>
 body{font-family:system-ui,sans-serif;margin:20px;background:#111;color:#ddd}
-a{color:#9cf} button{background:#222;color:#ddd;border:1px solid #444;
-padding:5px 12px;margin-right:6px;cursor:pointer;border-radius:4px}
-button.active{background:#245} canvas{background:#181818;width:100%}
+a{color:#9cf} canvas{background:#fff;width:100%;border:1px solid #444}
+h3{font-size:15px;color:#9cf;margin:22px 0 4px}
+.stats{color:#aaa;font-size:13px;margin:2px 0 6px}
 </style></head><body>
 <p><a href="/">← 回總覽</a></p>
 <h2 id="title">載入中…</h2>
-<div id="ranges"></div>
-<canvas id="chart" height="360"></canvas>
-<p style="color:#888;font-size:12px">中位數線＋min/max 分布帶；背景色塊為掉包（黃 ≥20%、紅 ≥50%）</p>
+<div id="charts"></div>
+<p style="color:#888;font-size:12px">中位數線＋min/max 分布帶；掉包色階：藍 &lt;5%、金 5–20%、橘 20–50%、紅 ≥50%（線段顏色）</p>
 <script>
 const id=new URLSearchParams(location.search).get('id');
-const RANGES=[['1小時',3600],['6小時',21600],['24小時',86400],['7天',604800],['30天',2592000],['1年',31536000]];
-let current=86400;
-const rangesEl=document.getElementById('ranges');
-RANGES.forEach(([label,sec])=>{
-  const b=document.createElement('button'); b.textContent=label;
-  if(sec===current)b.className='active';
-  b.onclick=()=>{current=sec;[...rangesEl.children].forEach(x=>x.className='');b.className='active';load();};
-  rangesEl.appendChild(b);
+// SmokePing 標準四尺規：3 小時 / 30 小時 / 10 天 / 400 天
+const RANGES=[['最近 3 小時',3*3600],['最近 30 小時',30*3600],
+              ['最近 10 天',10*86400],['最近 400 天',400*86400]];
+const chartsEl=document.getElementById('charts');
+RANGES.forEach(([label],i)=>{
+  const h=document.createElement('h3');h.textContent=label;chartsEl.appendChild(h);
+  const st=document.createElement('div');st.className='stats';st.id='stats'+i;chartsEl.appendChild(st);
+  const c=document.createElement('canvas');c.id='chart'+i;c.height=220;chartsEl.appendChild(c);
 });
-async function load(){
-  const r=await fetch(`/api/series?id=${id}&range=${current}`); const d=await r.json();
-  document.getElementById('title').textContent=`${d.target.name}（${d.target.ip}）${d.target.group_site||''}`;
-  draw(d.points);
+function lossColor(loss){
+  if(loss==null||loss<5)return '#0057b8';
+  if(loss<20)return '#c9a000';
+  if(loss<50)return '#e67300';
+  return '#d00';
 }
-function draw(points){
-  const c=document.getElementById('chart');
-  c.width=c.clientWidth*devicePixelRatio; c.height=360*devicePixelRatio;
+async function load(){
+  for(let i=0;i<RANGES.length;i++){
+    const sec=RANGES[i][1];
+    const r=await fetch(`/api/series?id=${id}&range=${sec}`); const d=await r.json();
+    if(i===0)document.getElementById('title').textContent=
+      `${d.target.name}（${d.target.ip}）${d.target.group_site||''}`;
+    draw(document.getElementById('chart'+i),d.points,sec);
+    const pts=d.points.filter(p=>p.median_ms!=null);
+    const el=document.getElementById('stats'+i);
+    if(pts.length){
+      const med=pts.map(p=>p.median_ms);
+      const avg=med.reduce((a,b)=>a+b,0)/med.length;
+      const mx=Math.max(...pts.map(p=>p.max_ms||p.median_ms));
+      const lossAvg=d.points.reduce((a,p)=>a+(p.loss_pct||0),0)/d.points.length;
+      el.textContent=`平均 ${avg.toFixed(1)} ms｜最大 ${mx.toFixed(1)} ms｜平均掉包 ${lossAvg.toFixed(1)} %｜${d.points.length} 點`;
+    }else el.textContent='此範圍尚無數據';
+  }
+}
+function fmtTick(ts,rangeSec){
+  const d=new Date(ts*1000);
+  const p=n=>String(n).padStart(2,'0');
+  if(rangeSec<=30*3600)return p(d.getHours())+':'+p(d.getMinutes());
+  if(rangeSec<=10*86400)return (d.getMonth()+1)+'/'+d.getDate()+' '+p(d.getHours())+':00';
+  return d.getFullYear()+'/'+(d.getMonth()+1);
+}
+function draw(c,points,rangeSec){
+  const H=220,padL=70,padR=14,padT=12,padB=34;
+  const W=c.clientWidth||900;
+  c.width=W*devicePixelRatio; c.height=H*devicePixelRatio;
   const ctx=c.getContext('2d'); ctx.scale(devicePixelRatio,devicePixelRatio);
-  const W=c.clientWidth,H=360,padL=56,padR=10,padT=14,padB=26;
   ctx.clearRect(0,0,W,H);
-  if(!points.length){ctx.fillStyle='#888';ctx.fillText('此範圍尚無數據',padL,H/2);return;}
-  const t0=points[0].ts,t1=points[points.length-1].ts||t0+1;
+  const now=Date.now()/1000,t1=now,t0=now-rangeSec;
+  ctx.font='13px sans-serif';
+  if(!points.length){ctx.fillStyle='#666';ctx.fillText('此範圍尚無數據',padL,H/2);return;}
   let ymax=0; points.forEach(p=>{if(p.max_ms)ymax=Math.max(ymax,p.max_ms);});
   ymax=Math.max(ymax*1.15,10);
-  const X=ts=>padL+(W-padL-padR)*(ts-t0)/Math.max(1,(t1-t0));
+  const X=ts=>padL+(W-padL-padR)*(ts-t0)/rangeSec;
   const Y=v=>H-padB-(H-padT-padB)*v/ymax;
-  // 掉包背景
-  points.forEach((p,i)=>{
-    if(p.loss_pct>=20){
-      ctx.fillStyle=p.loss_pct>=50?'rgba(255,60,60,.22)':'rgba(255,210,60,.16)';
-      const x=X(p.ts), w=Math.max(2,(W-padL-padR)/points.length);
-      ctx.fillRect(x,padT,w,H-padT-padB);
-    }
-  });
-  // 格線與 Y 軸
-  ctx.strokeStyle='#333';ctx.fillStyle='#888';ctx.font='11px sans-serif';
+  // 格線與 Y 軸（大字）
+  ctx.strokeStyle='#ddd';ctx.fillStyle='#333';
   for(let i=0;i<=4;i++){const v=ymax*i/4,y=Y(v);
     ctx.beginPath();ctx.moveTo(padL,y);ctx.lineTo(W-padR,y);ctx.stroke();
-    ctx.fillText(v.toFixed(0)+' ms',6,y+3);}
-  // min/max 分布帶
+    ctx.textAlign='right';ctx.fillText(v.toFixed(0)+' ms',padL-8,y+4);}
+  // X 軸刻度（大字，約 8 格）
+  ctx.textAlign='center';
+  for(let i=0;i<=8;i++){const ts=t0+rangeSec*i/8,x=X(ts);
+    ctx.strokeStyle='#eee';ctx.beginPath();ctx.moveTo(x,padT);ctx.lineTo(x,H-padB);ctx.stroke();
+    ctx.fillStyle='#333';ctx.fillText(fmtTick(ts,rangeSec),x,H-12);}
+  // min/max 分布帶（煙）
   ctx.beginPath();let started=false;
-  points.forEach(p=>{if(p.max_ms==null)return;const x=X(p.ts),y=Y(p.max_ms);
+  points.forEach(p=>{if(p.max_ms==null){started=false;return;}
+    const x=X(p.ts),y=Y(p.max_ms);
     started?ctx.lineTo(x,y):ctx.moveTo(x,y);started=true;});
   [...points].reverse().forEach(p=>{if(p.min_ms==null)return;ctx.lineTo(X(p.ts),Y(p.min_ms));});
-  ctx.closePath();ctx.fillStyle='rgba(110,170,255,.25)';ctx.fill();
-  // 中位數線
-  ctx.beginPath();started=false;
-  points.forEach(p=>{if(p.median_ms==null){started=false;return;}
-    const x=X(p.ts),y=Y(p.median_ms);
-    started?ctx.lineTo(x,y):ctx.moveTo(x,y);started=true;});
-  ctx.strokeStyle='#6af';ctx.lineWidth=1.6;ctx.stroke();
-  // X 軸時間
-  ctx.fillStyle='#888';
-  [t0,(t0+t1)/2,t1].forEach(ts=>{
-    const s=new Date(ts*1000).toLocaleString('zh-TW',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
-    ctx.fillText(s,X(ts)-30,H-8);});
+  ctx.closePath();ctx.fillStyle='rgba(90,140,220,.35)';ctx.fill();
+  // 中位數線（依掉包率著色，逐段畫）
+  ctx.lineWidth=1.8;
+  for(let i=1;i<points.length;i++){
+    const a=points[i-1],b=points[i];
+    if(a.median_ms==null||b.median_ms==null)continue;
+    ctx.beginPath();ctx.moveTo(X(a.ts),Y(a.median_ms));ctx.lineTo(X(b.ts),Y(b.median_ms));
+    ctx.strokeStyle=lossColor(b.loss_pct);ctx.stroke();
+  }
+  // 全掉包點：底部紅標記
+  points.forEach(p=>{if(p.median_ms==null&&p.loss_pct>=50){
+    ctx.fillStyle='#d00';ctx.fillRect(X(p.ts)-1,H-padB-4,2,4);}});
 }
 load(); setInterval(load,60000);
+window.addEventListener('resize',load);
 </script></body></html>"""
 
 
@@ -257,6 +304,9 @@ def make_handler(storage, cfg):
                     "target": target,
                     "points": storage.series(tid, range_sec),
                 }, ensure_ascii=False)
+                self._send(200, body, "application/json; charset=utf-8")
+            elif parsed.path == "/api/mini":
+                body = json.dumps(storage.mini_series())
                 self._send(200, body, "application/json; charset=utf-8")
             elif parsed.path == "/api/stats":
                 self._send(200, json.dumps(storage.stats()),

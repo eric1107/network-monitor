@@ -265,6 +265,29 @@ class Storage:
             ).fetchall()
             return [dict(r) for r in rows]
 
+    def mini_series(self, range_seconds=3 * 3600, bucket_seconds=300):
+        """總覽迷你圖用：所有啟用 target 最近 N 小時、每 bucket 一點的中位數/掉包。
+
+        回傳 {target_id: [[ts, median_ms, loss_pct], ...]}，median 可為 None（全掉包）。
+        """
+        now = int(time.time())
+        with self._lock:
+            rows = self._conn.execute(
+                """SELECT s.target_id, (s.ts / ?) * ? AS bucket,
+                          AVG(s.median_ms) AS median_ms, AVG(s.loss_pct) AS loss_pct
+                   FROM samples_1min s
+                   JOIN targets t ON t.id = s.target_id AND t.enabled = 1
+                   WHERE s.ts >= ?
+                   GROUP BY s.target_id, bucket
+                   ORDER BY s.target_id, bucket""",
+                (bucket_seconds, bucket_seconds, now - range_seconds),
+            ).fetchall()
+        out = {}
+        for r in rows:
+            out.setdefault(r["target_id"], []).append(
+                [r["bucket"], r["median_ms"], r["loss_pct"]])
+        return out
+
     def stats(self):
         with self._lock:
             out = {}
