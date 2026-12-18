@@ -1,0 +1,20 @@
+# network-monitor 版次紀錄
+
+時間為 Asia/Taipei（UTC+8），以該版 zip 交付時間為準；GitHub commit 為 2026-12-18 19:24–19:26 補推歷史版次時建立，commit 時間與版次交付時間不同，以本表為準。
+
+| 版次 | 交付時間 | Commit | 說明 |
+|---|---|---|---|
+| v1 | 2026-12-17 11:05 | `78a03e9` | 第一版：ICMP datagram socket 量測引擎（system ping fallback）、TCP 連線計時、SQLite 三層彙總（1 分鐘/5 分鐘/1 小時）、NetBox API sync、CSV 匯入、手動 target、8080 Dashboard（Basic Auth）與趨勢圖 |
+| v1.1 | 2026-12-17 13:52 | `d0a9909` | 修正範例手動 target 會變成永久異常設備：`manual_targets` 預設改空、舊範例自動停用、Dashboard 密碼仍為範例值時警告 |
+| v1.2 | 2026-12-17 20:31 | `0927782` | 匯入 Role 可設定（`import.roles`），預設 SD-WAN Router / Core Router / Collapsed Core Router，CSV 匯入與 NetBox sync 共用；修正 Core switch 匯不進來的問題 |
+| v1.3 | 2026-12-17 20:40 | `438ee8d` | Dashboard 改 Site 樹狀列：一個 Site 一行、紅黃綠燈（全斷/部分斷/全通）、點擊展開設備、異常 Site 置頂、60 秒自動 reload 保留展開狀態 |
+| v1.3.1 | 2026-12-17 21:12 | `a2c613b` | 程式同 v1.3；README 新增「沒有 crontab 權限時：登入自動啟動」段落（`.bashrc` 檢查 pid 後 nohup 啟動） |
+| v1.4 | 2026-12-18 16:56 | `b7db5b6` | SmokePing 風格圖表：總覽展開列加每台設備 3 小時小圖（點擊開大圖）；大圖改四種時間尺規同頁（3 小時/30 小時/10 天/400 天）、軸標籤放大、loss 色階；大圖白底、網頁維持暗色 |
+| v1.4.1 | 2026-12-18 18:31 | `56ee055` | NetBox v2 token（`nbt_` 開頭）自動改用 Bearer 認證、token 去空白、HTTP 錯誤顯示 NetBox 回應內容 |
+| v1.4.2 | 2026-12-18 18:58 | `7e4b930` | `--sync` 與 CSV 匯入完成訊息改依 Role 分開計數，不再寫死「SD-WAN target」 |
+| v1.5 | 2026-12-18 19:19 | `26fe2f8` | 三項：NetBox sync 後自動去重（同名同 IP 的 CSV 副本停用）；NetBox 設備 hostname 後加圖示，點擊同頁彈窗即時查 NetBox 詳細資料；新增 `/admin` 後台管理（啟用/停用/刪除、新增自定義 Catalog/Site/設備） |
+
+## 備註
+
+- 2026-12-18 19:24 先單獨推了 v1.5（commit `6afc30d`），隨後依版次順序補推 v1→v1.5 重建歷史，最新內容以 `26fe2f8`（v1.5）為準。
+- 之後每個新版次：更新本表（版次、交付時間、說明）後再推 GitHub，commit message 帶版次與簡短說明。
