@@ -14,7 +14,7 @@
 | v1.4.2 | 2026-12-18 18:58 | `7e4b930` | `--sync` 與 CSV 匯入完成訊息改依 Role 分開計數，不再寫死「SD-WAN target」 |
 | v1.5 | 2026-12-18 19:19 | `26fe2f8` | 三項：NetBox sync 後自動去重（同名同 IP 的 CSV 副本停用）；NetBox 設備 hostname 後加圖示，點擊同頁彈窗即時查 NetBox 詳細資料；新增 `/admin` 後台管理（啟用/停用/刪除、新增自定義 Catalog/Site/設備） |
 
-| v1.5.1 | 2026-12-18 19:42 | （本 commit） | NetBox 詳細彈窗的 Region/Site/Location/Rack 改顯示完整資訊，比照 NetBox 畫面：Region 父層路徑（如 APAC / Taiwan）、Site Group / Site、父 Location / Location、Rack (U位 / Front)；需額外抓 sites/regions/locations API，抓不到時退回原本名稱 |
+| v1.5.1 | 2026-12-18 19:42 | `5a204c4` | NetBox 詳細彈窗的 Region/Site/Location/Rack 改顯示完整資訊，比照 NetBox 畫面：Region 父層路徑（如 APAC / Taiwan）、Site Group / Site、父 Location / Location、Rack (U位 / Front)；需額外抓 sites/regions/locations API，抓不到時退回原本名稱 |
 
 ## 備註
 
