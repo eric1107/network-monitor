@@ -59,6 +59,33 @@ def fetch_netbox_targets(cfg, roles=None):
     if not cfg.get("verify_tls", True):
         ctx = ssl._create_unverified_context()
 
+    def fetch_all(path):
+        """抓整個清單（分頁）；抓不到回空清單，sync 本體不受影響。"""
+        out, u = [], f"{base}{path}?limit=1000"
+        try:
+            while u:
+                req = urllib.request.Request(u, headers=headers)
+                with urllib.request.urlopen(req, timeout=30, context=ctx) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                out += data.get("results", [])
+                u = data.get("next")
+        except Exception:
+            return []
+        return out
+
+    def path_of(obj_id, table):
+        names, seen = [], set()
+        while obj_id and obj_id in table and obj_id not in seen:
+            seen.add(obj_id)
+            names.append(table[obj_id]["name"])
+            obj_id = (table[obj_id].get("parent") or {}).get("id")
+        return " / ".join(reversed(names))
+
+    # NetBox 階層：Region（父子）→ Site Group / Site → Location（父子，機房）→ Rack
+    regions = {r["id"]: r for r in fetch_all("/api/dcim/regions/")}
+    sites = {r["id"]: r for r in fetch_all("/api/dcim/sites/")}
+    locations = {r["id"]: r for r in fetch_all("/api/dcim/locations/")}
+
     targets = []
     while url:
         req = urllib.request.Request(url, headers=headers)
@@ -76,13 +103,22 @@ def fetch_netbox_targets(cfg, roles=None):
                 continue
             role = dev.get("role") or dev.get("device_role") or {}
             site = dev.get("site") or {}
-            region = site.get("region") or {}
+            site_full = sites.get(site.get("id"), {})
+            region = site_full.get("region") or site.get("region") or {}
+            loc = dev.get("location") or {}
             targets.append({
                 "name": dev["name"],
                 "ip": ip,
                 "group_region_tag": _region_tag(dev.get("tags")),
                 "group_region": region.get("name", ""),
                 "group_site": site.get("name", ""),
+                "region_path": path_of(region.get("id"), regions)
+                               or region.get("name", ""),
+                "site_group": (site_full.get("group") or {}).get("name", ""),
+                "location": loc.get("name", ""),
+                "location_path": path_of(loc.get("id"), locations)
+                                 or loc.get("name", ""),
+                "rack": (dev.get("rack") or {}).get("name", ""),
                 "device_model": (dev.get("device_type") or {}).get("model", ""),
                 "platform": (dev.get("platform") or {}).get("name", ""),
                 "role": role.get("name", "") if isinstance(role, dict) else str(role),
@@ -218,6 +254,11 @@ def parse_netbox_csv(text, roles=None):
             "group_region_tag": _region_tag(tags),
             "group_region": get(row, "Region"),
             "group_site": get(row, "Site"),
+            "region_path": get(row, "Region"),
+            "site_group": get(row, "Site Group"),
+            "location": get(row, "Location"),
+            "location_path": get(row, "Location"),
+            "rack": get(row, "Rack"),
             "device_model": get(row, "Type", "Device Type"),
             "platform": get(row, "Platform"),
             "role": role,
@@ -239,6 +280,11 @@ def manual_targets(cfg):
             "group_region_tag": t.get("group_region_tag", ""),
             "group_region": t.get("group_region", ""),
             "group_site": t.get("group_site", ""),
+            "region_path": t.get("region_path", ""),
+            "site_group": t.get("site_group", ""),
+            "location": t.get("location", ""),
+            "location_path": t.get("location_path", "") or t.get("location", ""),
+            "rack": t.get("rack", ""),
             "device_model": t.get("device_model", ""),
             "platform": t.get("platform", ""),
             "source_id": t.get("name", ""),

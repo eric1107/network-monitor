@@ -88,6 +88,20 @@ EOF
 資料都在 `monitor.db` 單檔（WAL 模式，另有 `-wal`/`-shm` 暫存檔）。
 備份時複製 `monitor.db` 即可；建議定期複製到其他位置保留數份。
 
+## Site / Location 階層（v1.6）
+
+比照 NetBox 階層把完整資訊存進資料庫：Region 完整路徑（如 `APAC / Taiwan`）、
+Site Group / Site、Location 完整路徑（如 `NTC - Office Building / NTC.MER.02F`）與 Rack。
+Location 是每一間機房的名稱，之後與溫控整合時用它對房間。
+
+- NetBox sync 會多抓 regions / sites / locations 三個清單組路徑（唯讀 token 即可；
+  抓不到時退回只存名稱，不影響 sync）。
+- CSV 匯入讀 Region / Site Group / Location / Rack 欄位（Location 只有名稱、無父層）。
+- 總覽：Catalog → Site 列（顯示 Site Group / Site 與 Region 路徑）→ Location 列（機房，
+  紅黃綠燈）→ 設備；無 Location 的設備直接列在 Site 下。
+- 後台管理可依 Location 篩選，新增自訂設備可填 Location。
+- 舊資料庫啟動時自動補欄位；更新後跑一次 `--sync`（或重新匯入 CSV）即補齊既有設備的階層資訊。
+
 ## 後續規劃（規格定版）
 
 - M2：WeatherMap 世界地圖首頁（DC 扇出連線依延遲/掉包著色）

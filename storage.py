@@ -19,6 +19,11 @@ CREATE TABLE IF NOT EXISTS targets (
     group_region_tag TEXT DEFAULT '',
     group_region TEXT DEFAULT '',
     group_site TEXT DEFAULT '',
+    region_path TEXT DEFAULT '',    -- NetBox Region 完整路徑，如 APAC / Taiwan
+    site_group TEXT DEFAULT '',     -- NetBox Site Group
+    location TEXT DEFAULT '',       -- NetBox Location 名稱（機房名，如 NTC.MER.02F）
+    location_path TEXT DEFAULT '',  -- Location 完整路徑（父 / 子），溫控整合的房間 key
+    rack TEXT DEFAULT '',
     device_model TEXT DEFAULT '',
     platform TEXT DEFAULT '',
     source TEXT NOT NULL DEFAULT 'manual',   -- netbox / csv / manual
@@ -79,6 +84,12 @@ class Storage:
         self._conn.execute("PRAGMA journal_mode=WAL")
         self._conn.execute("PRAGMA synchronous=NORMAL")
         self._conn.executescript(SCHEMA)
+        # 舊資料庫補新欄位（v1.6 Site/Location 階層）
+        cols = {r[1] for r in self._conn.execute("PRAGMA table_info(targets)")}
+        for col in ("region_path", "site_group", "location", "location_path", "rack"):
+            if col not in cols:
+                self._conn.execute(
+                    f"ALTER TABLE targets ADD COLUMN {col} TEXT DEFAULT ''")
         self._conn.commit()
 
     # ---------- targets ----------
@@ -100,21 +111,27 @@ class Storage:
                 values = (
                     t["name"], t["ip"], t.get("group_region_tag", ""),
                     t.get("group_region", ""), t.get("group_site", ""),
+                    t.get("region_path", ""), t.get("site_group", ""),
+                    t.get("location", ""), t.get("location_path", ""),
+                    t.get("rack", ""),
                     t.get("device_model", ""), t.get("platform", ""),
                 )
                 if row:
                     self._conn.execute(
                         """UPDATE targets SET name=?, ip=?, group_region_tag=?,
-                           group_region=?, group_site=?, device_model=?, platform=?,
+                           group_region=?, group_site=?, region_path=?,
+                           site_group=?, location=?, location_path=?, rack=?,
+                           device_model=?, platform=?,
                            enabled=1, updated_at=? WHERE id=?""",
                         values + (now, row["id"]),
                     )
                 else:
                     self._conn.execute(
                         """INSERT INTO targets (name, ip, group_region_tag, group_region,
-                           group_site, device_model, platform, source, source_id,
-                           enabled, created_at, updated_at)
-                           VALUES (?,?,?,?,?,?,?,?,?,1,?,?)""",
+                           group_site, region_path, site_group, location,
+                           location_path, rack, device_model, platform, source,
+                           source_id, enabled, created_at, updated_at)
+                           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)""",
                         values + (source, key[0], now, now),
                     )
             # 同 source 但這次清單沒有的 → 停用
@@ -154,12 +171,17 @@ class Storage:
             values = (
                 t["name"], t["ip"], t.get("group_region_tag", ""),
                 t.get("group_region", ""), t.get("group_site", ""),
+                t.get("region_path", ""), t.get("site_group", ""),
+                t.get("location", ""), t.get("location_path", ""),
+                t.get("rack", ""),
                 t.get("device_model", ""), t.get("platform", ""),
             )
             if row:
                 self._conn.execute(
                     """UPDATE targets SET name=?, ip=?, group_region_tag=?,
-                       group_region=?, group_site=?, device_model=?, platform=?,
+                       group_region=?, group_site=?, region_path=?,
+                       site_group=?, location=?, location_path=?, rack=?,
+                       device_model=?, platform=?,
                        enabled=1, updated_at=? WHERE id=?""",
                     values + (now, row["id"]),
                 )
@@ -167,9 +189,10 @@ class Storage:
             else:
                 cur = self._conn.execute(
                     """INSERT INTO targets (name, ip, group_region_tag, group_region,
-                       group_site, device_model, platform, source, source_id,
-                       enabled, created_at, updated_at)
-                       VALUES (?,?,?,?,?,?,?,'manual','',1,?,?)""",
+                       group_site, region_path, site_group, location,
+                       location_path, rack, device_model, platform, source,
+                       source_id, enabled, created_at, updated_at)
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'manual','',1,?,?)""",
                     values + (now, now),
                 )
                 tid = cur.lastrowid
@@ -197,7 +220,7 @@ class Storage:
         sql = "SELECT * FROM targets"
         if enabled_only:
             sql += " WHERE enabled=1"
-        sql += " ORDER BY group_region_tag, group_region, group_site, name"
+        sql += " ORDER BY group_region_tag, group_region, group_site, location_path, name"
         with self._lock:
             return [dict(r) for r in self._conn.execute(sql).fetchall()]
 
@@ -307,7 +330,7 @@ class Storage:
                    LEFT JOIN samples_1min s ON s.target_id = t.id
                      AND s.ts = (SELECT MAX(ts) FROM samples_1min WHERE target_id = t.id)
                    WHERE t.enabled = 1
-                   ORDER BY t.group_region_tag, t.group_region, t.group_site, t.name"""
+                   ORDER BY t.group_region_tag, t.group_region, t.group_site, t.location_path, t.name"""
             ).fetchall()
             return [dict(r) for r in rows]
 

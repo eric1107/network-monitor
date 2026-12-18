@@ -26,6 +26,10 @@ tr:hover{background:#1c1c1c} a{color:#9cf;text-decoration:none}
 .ok{color:#7d7}.warn{color:#fd6}.crit{color:#f77}.nodata{color:#888}
 .summary{color:#aaa;font-size:13px}
 .site-row{cursor:pointer;background:#181818;font-weight:600}
+.loc-row{cursor:pointer;background:#141a22;font-weight:600}
+.loc-row td:first-child{padding-left:34px}
+.device-row td:first-child{padding-left:34px}
+.device-row.in-loc td:first-child{padding-left:58px}
 .site-row:hover{background:#202020}
 .device-row td:first-child{padding-left:34px}
 .dot{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:8px;vertical-align:-1px}
@@ -105,10 +109,17 @@ document.getElementById('modal').addEventListener('click',e=>{
   if(e.target.id==='modal')closeModal();});
 function toggleSite(key){
   expanded.has(key)?expanded.delete(key):expanded.add(key);
-  document.querySelectorAll(`tr[data-site="${CSS.escape(key)}"]`).forEach(tr=>{
-    tr.style.display=expanded.has(key)?'':'none';});
-  const arrow=document.querySelector(`span[data-arrow="${CSS.escape(key)}"]`);
-  if(arrow) arrow.textContent=expanded.has(key)?'▾':'▸';
+  refreshRows();
+}
+function refreshRows(){
+  // Location 列：Site 展開才顯示；設備列：Site 展開且（無 Location 或 Location 展開）
+  document.querySelectorAll('tr[data-sitekey]').forEach(tr=>{
+    const siteOpen=expanded.has(tr.dataset.sitekey);
+    const locKey=tr.dataset.lockey;
+    tr.style.display=(siteOpen&&(!locKey||expanded.has(locKey)))?'':'none';
+  });
+  document.querySelectorAll('span[data-arrow]').forEach(sp=>{
+    sp.textContent=expanded.has(sp.dataset.arrow)?'▾':'▸';});
 }
 async function load(){
   const [r,rm] = await Promise.all([fetch('/api/status'),fetch('/api/mini')]);
@@ -156,21 +167,41 @@ async function load(){
       const best=Math.min(...devs.filter(reachable).map(t=>t.median_ms),Infinity);
       const key=g+'|'+s;
       const isOpen=expanded.has(key);
+      const regionPath=(devs.find(t=>t.region_path)||{}).region_path||'';
+      const siteGroup=(devs.find(t=>t.site_group)||{}).site_group||'';
+      const siteLabel=(siteGroup&&siteGroup!==s)?siteGroup+' / '+s:s;
       html+=`<tr class="site-row" onclick="toggleSite('${key.replace(/'/g,"\\'")}')">
-        <td><span class="arrow" data-arrow="${key}">${isOpen?'▾':'▸'}</span><span class="dot ${light}"></span>${s}
-          <span style="color:#888;font-weight:400">（${up}/${devs.length} 台連通）</span></td>
+        <td><span class="arrow" data-arrow="${key}">${isOpen?'▾':'▸'}</span><span class="dot ${light}"></span>${esc(siteLabel)}
+          <span style="color:#888;font-weight:400">（${up}/${devs.length} 台連通${regionPath?'｜'+esc(regionPath):''}）</span></td>
         <td></td>
         <td class="${cls(isFinite(best)?best:null,th.latency_warn_ms,th.latency_crit_ms)}">${isFinite(best)?best.toFixed(1)+' ms（最佳）':'—'}</td>
         <td></td><td></td><td></td><td></td></tr>`;
-      for(const t of devs){
-        html+=`<tr class="device-row" data-site="${key}" style="display:${isOpen?'':'none'}">
-          <td><span class="dot ${t.loss_pct==null?'gray':(reachable(t)?'green':'red')}"></span><a href="/target?id=${t.id}">${t.name}</a>${t.source==='netbox'?`<span onclick="showDevice(${t.id},'${t.name.replace(/'/g,"\\'")}')">${NB_ICON}</span>`:''}</td>
+      // Site 內依 Location（機房）分組；無 Location 的設備直接列在 Site 下
+      const locs={};
+      devs.forEach(t=>{const l=t.location_path||t.location||'';
+        (locs[l]=locs[l]||[]).push(t);});
+      const locNames=Object.keys(locs).sort((a,b)=>
+        (a==='')-(b==='')||a.localeCompare(b));
+      const devRow=(t,locKey)=>`<tr class="device-row${locKey?' in-loc':''}" data-sitekey="${key}"${locKey?` data-lockey="${locKey}"`:''} style="display:${isOpen&&(!locKey||expanded.has(locKey))?'':'none'}">
+          <td><span class="dot ${t.loss_pct==null?'gray':(reachable(t)?'green':'red')}"></span><a href="/target?id=${t.id}">${esc(t.name)}</a>${t.source==='netbox'?`<span onclick="showDevice(${t.id},'${t.name.replace(/'/g,"\\'")}')">${NB_ICON}</span>`:''}</td>
           <td>${t.ip}</td>
           <td class="${cls(t.median_ms,th.latency_warn_ms,th.latency_crit_ms)}">${fmt(t.median_ms,' ms')}</td>
           <td>${fmt(t.min_ms,'')}–${fmt(t.max_ms,' ms')}</td>
           <td class="${cls(t.loss_pct,th.loss_warn_pct,th.loss_crit_pct)}">${fmt(t.loss_pct,' %')}</td>
           <td><a href="/target?id=${t.id}"><canvas class="mini" data-mini="${t.id}"></canvas></a></td>
-          <td>${t.device_model||''}</td></tr>`;
+          <td>${esc(t.device_model||'')}</td></tr>`;
+      for(const l of locNames){
+        if(!l){ locs[l].forEach(t=>html+=devRow(t,'')); continue; }
+        const ldevs=locs[l], lkey=key+'|'+l, lOpen=expanded.has(lkey);
+        const lUp=ldevs.filter(reachable).length;
+        const lBest=Math.min(...ldevs.filter(reachable).map(t=>t.median_ms),Infinity);
+        html+=`<tr class="loc-row" data-sitekey="${key}" style="display:${isOpen?'':'none'}" onclick="toggleSite('${lkey.replace(/'/g,"\\'")}')">
+          <td><span class="arrow" data-arrow="${lkey}">${lOpen?'▾':'▸'}</span><span class="dot ${siteLight(ldevs)}"></span>${esc(l)}
+            <span style="color:#888;font-weight:400">（${lUp}/${ldevs.length} 台連通）</span></td>
+          <td></td>
+          <td class="${cls(isFinite(lBest)?lBest:null,th.latency_warn_ms,th.latency_crit_ms)}">${isFinite(lBest)?lBest.toFixed(1)+' ms（最佳）':'—'}</td>
+          <td></td><td></td><td></td><td></td></tr>`;
+        ldevs.forEach(t=>html+=devRow(t,lkey));
       }
     }
     html+='</table>';
@@ -313,13 +344,15 @@ button.plain{background:#222;border-color:#444}
   <datalist id="catalogs"></datalist>
   <input id="f-site" placeholder="Site" size="20" list="sites">
   <datalist id="sites"></datalist>
+  <input id="f-location" placeholder="Location（機房，如 NTC.MER.02F）" size="24" list="locations">
+  <datalist id="locations"></datalist>
   <input id="f-model" placeholder="型號（可空）" size="16">
   <button onclick="addTarget()">新增</button><span id="msg"></span>
-  <div style="color:#888;font-size:12px">Catalog / Site 可直接打新的名稱，就會建立新分組；打既有名稱則歸入該組。</div>
+  <div style="color:#888;font-size:12px">Catalog / Site / Location 可直接打新的名稱，就會建立新分組；打既有名稱則歸入該組。Location 是機房名稱，之後與溫控整合時用它對房間。</div>
 </div>
 
 <h2>監控設備清單 <span id="count" style="color:#888;font-size:13px"></span></h2>
-<input id="filter" placeholder="篩選：名稱 / IP / Site / 來源" size="34" oninput="render()">
+<input id="filter" placeholder="篩選：名稱 / IP / Site / Location / 來源" size="34" oninput="render()">
 <div id="content">載入中…</div>
 
 <script>
@@ -329,22 +362,26 @@ async function load(){
   const r=await fetch('/api/admin/targets');all=await r.json();
   const cats=[...new Set(all.map(t=>t.group_region_tag).filter(Boolean))];
   const sites=[...new Set(all.map(t=>t.group_site).filter(Boolean))];
+  const locs=[...new Set(all.map(t=>t.location).filter(Boolean))];
   document.getElementById('catalogs').innerHTML=cats.map(c=>`<option value="${esc(c)}">`).join('');
   document.getElementById('sites').innerHTML=sites.map(c=>`<option value="${esc(c)}">`).join('');
+  document.getElementById('locations').innerHTML=locs.map(c=>`<option value="${esc(c)}">`).join('');
   render();
 }
 function render(){
   const q=document.getElementById('filter').value.toLowerCase();
-  const rows=all.filter(t=>!q||[t.name,t.ip,t.group_site,t.group_region_tag,t.source]
+  const rows=all.filter(t=>!q||[t.name,t.ip,t.group_site,t.location,t.location_path,t.region_path,t.group_region_tag,t.source]
     .join(' ').toLowerCase().includes(q));
   document.getElementById('count').textContent=
     `共 ${all.length} 台（啟用 ${all.filter(t=>t.enabled).length}）`+
     (q?`，篩選後 ${rows.length} 台`:'');
-  let html='<table><tr><th>名稱</th><th>IP</th><th>Catalog</th><th>Site</th>'+
-    '<th>型號</th><th>來源</th><th>狀態</th><th>操作</th></tr>';
+  let html='<table><tr><th>名稱</th><th>IP</th><th>Catalog</th><th>Region</th><th>Site</th>'+
+    '<th>Location（機房）</th><th>Rack</th><th>型號</th><th>來源</th><th>狀態</th><th>操作</th></tr>';
   for(const t of rows){
     html+=`<tr class="${t.enabled?'':'off'}"><td>${esc(t.name)}</td><td>${esc(t.ip)}</td>`+
-      `<td>${esc(t.group_region_tag)}</td><td>${esc(t.group_site)}</td>`+
+      `<td>${esc(t.group_region_tag)}</td><td>${esc(t.region_path)}</td>`+
+      `<td>${esc((t.site_group&&t.site_group!==t.group_site)?t.site_group+' / '+t.group_site:t.group_site)}</td>`+
+      `<td>${esc(t.location_path||t.location)}</td><td>${esc(t.rack)}</td>`+
       `<td>${esc(t.device_model)}</td><td class="src">${esc(t.source)}</td>`+
       `<td>${t.enabled?'啟用':'停用'}</td><td>`+
       `<button class="plain" onclick="toggle(${t.id},${t.enabled?0:1})">${t.enabled?'停用':'啟用'}</button> `+
@@ -364,6 +401,8 @@ async function addTarget(){
   const d=await post('/api/admin/add',{name,ip,
     group_region_tag:document.getElementById('f-catalog').value.trim(),
     group_site:document.getElementById('f-site').value.trim(),
+    location:document.getElementById('f-location').value.trim(),
+    location_path:document.getElementById('f-location').value.trim(),
     device_model:document.getElementById('f-model').value.trim()});
   document.getElementById('msg').textContent=d.error?('失敗：'+d.error):('已新增 '+name);
   if(!d.error){document.getElementById('f-name').value='';
