@@ -92,7 +92,7 @@ async function showDevice(id,name){
     if(d.error){body.textContent='查詢失敗：'+d.error;return;}
     const rows=[['狀態',d.status],['Role',d.role],['型號',d.device_type],
       ['製造商',d.manufacturer],['Platform',d.platform],['序號',d.serial],
-      ['Asset Tag',d.asset_tag],['Site',d.site],['Region',d.region],
+      ['Asset Tag',d.asset_tag],['Region',d.region],['Site',d.site],
       ['Location',d.location],['Rack',d.rack],['Primary IPv4',d.primary_ip4],
       ['Primary IPv6',d.primary_ip6],['Tags',(d.tags||[]).join(', ')],
       ['備註',d.comments],['最後更新',d.last_updated]];

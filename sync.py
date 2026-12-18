@@ -97,15 +97,18 @@ def fetch_netbox_device(cfg, device_id):
     base = cfg["base_url"].rstrip("/")
     token = str(cfg["token"]).strip()
     auth = f"Bearer {token}" if token.startswith("nbt_") else f"Token {token}"
-    url = f"{base}/api/dcim/devices/{device_id}/"
-    req = urllib.request.Request(url, headers={
-        "Authorization": auth, "Accept": "application/json"})
     ctx = None
     if not cfg.get("verify_tls", True):
         ctx = ssl._create_unverified_context()
-    try:
+
+    def get(url):
+        req = urllib.request.Request(url, headers={
+            "Authorization": auth, "Accept": "application/json"})
         with urllib.request.urlopen(req, timeout=15, context=ctx) as resp:
-            dev = json.loads(resp.read().decode("utf-8"))
+            return json.loads(resp.read().decode("utf-8"))
+
+    try:
+        dev = get(f"{base}/api/dcim/devices/{device_id}/")
     except urllib.error.HTTPError as e:
         body = e.read().decode("utf-8", "replace")[:300]
         raise RuntimeError(f"NetBox API HTTP {e.code}：{body}") from e
@@ -113,7 +116,42 @@ def fetch_netbox_device(cfg, device_id):
     def name_of(v):
         return v.get("name", "") if isinstance(v, dict) else (v or "")
 
-    site = dev.get("site") or {}
+    def fetch_obj(v):
+        """device API 裡的巢狀物件只有 id/name/url，要完整資訊需再抓一次；
+        抓不到（權限/網路）就退回巢狀物件本身，不讓彈窗整個失敗。"""
+        if not isinstance(v, dict) or not v.get("url"):
+            return v or {}
+        try:
+            return get(v["url"])
+        except Exception:
+            return v
+
+    def chain(v, key="parent"):
+        """往上追父層，組成 NetBox 畫面的「父 / 子」完整路徑。"""
+        names, obj, seen = [], v, set()
+        while isinstance(obj, dict) and obj.get("name") and obj.get("id") not in seen:
+            seen.add(obj.get("id"))
+            names.append(obj["name"])
+            obj = fetch_obj(obj.get(key)) if obj.get(key) else None
+        return " / ".join(reversed(names))
+
+    site = fetch_obj(dev.get("site"))
+    # NetBox 畫面 Site 顯示「Site Group / Site」
+    site_disp = name_of(site)
+    if name_of(site.get("group")):
+        site_disp = f"{name_of(site.get('group'))} / {site_disp}"
+    # Region 顯示完整父層路徑，如「APAC / Taiwan」
+    region_disp = chain(fetch_obj(site.get("region"))) if site.get("region") else ""
+    # Location 顯示「父 Location / Location」
+    location_disp = chain(fetch_obj(dev.get("location"))) if dev.get("location") else ""
+    # Rack 顯示「Rack (U19 / Front)」
+    rack_disp = name_of(dev.get("rack"))
+    if rack_disp and dev.get("position"):
+        pos = dev["position"]
+        pos = int(pos) if float(pos).is_integer() else pos
+        face = dev.get("face") or {}
+        face = face.get("label", "") if isinstance(face, dict) else face
+        rack_disp += f" (U{pos}" + (f" / {face})" if face else ")")
     return {
         "name": dev.get("name", ""),
         "status": (dev.get("status") or {}).get("label", "")
@@ -124,10 +162,10 @@ def fetch_netbox_device(cfg, device_id):
         "platform": name_of(dev.get("platform")),
         "serial": dev.get("serial", ""),
         "asset_tag": dev.get("asset_tag", ""),
-        "site": name_of(site),
-        "region": name_of(site.get("region")),
-        "location": name_of(dev.get("location")),
-        "rack": name_of(dev.get("rack")),
+        "site": site_disp,
+        "region": region_disp,
+        "location": location_disp,
+        "rack": rack_disp,
         "primary_ip4": _clean_ip((dev.get("primary_ip4") or {}).get("address", "")),
         "primary_ip6": _clean_ip((dev.get("primary_ip6") or {}).get("address", "")),
         "tags": [name_of(t) for t in dev.get("tags") or []],
