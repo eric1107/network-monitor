@@ -42,9 +42,9 @@ def load_config(path):
 
 def apply_manual_targets(store, cfg):
     targets = sync_mod.manual_targets(cfg)
-    if targets:
-        store.upsert_targets(targets, source="manual")
-        log(f"手動 target：{len(targets)} 台")
+    # 即使清單為空也對帳，讓已移除的手動 target（含舊範例）自動停用
+    store.upsert_targets(targets, source="manual")
+    log(f"手動 target：{len(targets)} 台")
 
 
 def do_netbox_sync(store, cfg):
@@ -116,6 +116,8 @@ def main():
         store.run_aggregation()
         return 0
 
+    if cfg["dashboard"].get("password") in ("", "請改成你的密碼"):
+        log("警告：Dashboard 密碼還是範例值，請改 config.json 的 dashboard.password")
     server = dashboard.serve(store, cfg)
     log(f"Dashboard 啟動：http://{cfg['dashboard'].get('bind', '0.0.0.0')}"
         f":{cfg['dashboard'].get('port', 8080)}/")

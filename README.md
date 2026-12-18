@@ -50,7 +50,7 @@ crontab -e
 | `storage.retention` | 各層保留天數 |
 | `netbox.enabled` | API 同步開關；`base_url`、`token` 本機填寫，勿外傳 |
 | `threshold` | Dashboard 標黃/標紅門檻（延遲 ms、掉包 %） |
-| `manual_targets` | 手動 target 清單，同步不會覆蓋 |
+| `manual_targets` | 手動 target 清單（預設空，格式見 `_manual_targets_example`），同步不會覆蓋 |
 
 ## 檔案說明
 

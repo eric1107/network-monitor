@@ -1,1 +1,53 @@
-{"_comment":"複製為 config.json 後修改。NetBox token 與 Dashboard 帳密只存本機，不要外傳。","dashboard":{"bind":"0.0.0.0","password":"請改成你的密碼","port":8080,"username":"admin"},"manual_targets":[{"device_model":"","group_region":"Taiwan","group_region_tag":"APAC","group_site":"Example Site","ip":"192.0.2.1","name":"example-manual-01","platform":""}],"measure":{"interval_seconds":60,"max_workers":64,"ping_interval_seconds":0.2,"ping_timeout_seconds":2.0,"pings_per_round":5,"tcp_ports":[],"tcp_timeout_seconds":3.0},"netbox":{"base_url":"https://netbox.example.com","enabled":false,"role_slug":"sd-wan-router","status":"active","sync_interval_minutes":360,"token":"在這裡填你的 NetBox API token","verify_tls":true},"storage":{"db_path":"monitor.db","retention":{"agg_1hour_days":730,"agg_5min_days":90,"raw_1min_days":14}},"threshold":{"latency_crit_ms":600,"latency_warn_ms":300,"loss_crit_pct":50,"loss_warn_pct":20}}
+{
+  "_comment": "複製為 config.json 後修改 Dashboard 帳密。NetBox token 與 Dashboard 帳密只存本機，不要外傳。manual_targets 預設為空；要加手動 target 時照 _manual_targets_example 的格式填入 manual_targets。",
+  "dashboard": {
+    "bind": "0.0.0.0",
+    "password": "請改成你的密碼",
+    "port": 8080,
+    "username": "admin"
+  },
+  "manual_targets": [],
+  "measure": {
+    "interval_seconds": 60,
+    "max_workers": 64,
+    "ping_interval_seconds": 0.2,
+    "ping_timeout_seconds": 2.0,
+    "pings_per_round": 5,
+    "tcp_ports": [],
+    "tcp_timeout_seconds": 3.0
+  },
+  "netbox": {
+    "base_url": "https://netbox.example.com",
+    "enabled": false,
+    "role_slug": "sd-wan-router",
+    "status": "active",
+    "sync_interval_minutes": 360,
+    "token": "在這裡填你的 NetBox API token",
+    "verify_tls": true
+  },
+  "storage": {
+    "db_path": "monitor.db",
+    "retention": {
+      "agg_1hour_days": 730,
+      "agg_5min_days": 90,
+      "raw_1min_days": 14
+    }
+  },
+  "threshold": {
+    "latency_crit_ms": 600,
+    "latency_warn_ms": 300,
+    "loss_crit_pct": 50,
+    "loss_warn_pct": 20
+  },
+  "_manual_targets_example": [
+    {
+      "name": "example-manual-01",
+      "ip": "192.0.2.1",
+      "group_region": "Taiwan",
+      "group_region_tag": "APAC",
+      "group_site": "Example Site",
+      "device_model": "",
+      "platform": ""
+    }
+  ]
+}
