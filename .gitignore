@@ -1,0 +1,10 @@
+# 本機設定與資料，絕不進版控（config.json 含 NetBox token 與 Dashboard 密碼）
+config.json
+monitor.db
+monitor.db-wal
+monitor.db-shm
+*.db
+*.log
+nohup.out
+__pycache__/
+*.pyc

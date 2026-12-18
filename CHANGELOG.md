@@ -18,3 +18,4 @@
 
 - 2026-12-18 19:24 先單獨推了 v1.5（commit `6afc30d`），隨後依版次順序補推 v1→v1.5 重建歷史，最新內容以 `26fe2f8`（v1.5）為準。
 - 之後每個新版次：更新本表（版次、交付時間、說明）後再推 GitHub，commit message 帶版次與簡短說明。
+- 2026-12-18 19:36 加入 `.gitignore`：排除 `config.json`（含 NetBox token 與 Dashboard 密碼）、`*.db`、log 與 `__pycache__`，防止推版時誤推本機設定與資料。
