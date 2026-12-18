@@ -128,69 +128,6 @@ class Storage:
                         "UPDATE targets SET enabled=0, updated_at=? WHERE id=?",
                         (now, r["id"]),
                     )
-            # 去重：netbox 同步後，停用同名同 IP 的 csv 舊 target
-            # （CSV 匯入與 API 同步是同一批設備，避免重複監控）
-            if source == "netbox":
-                self._conn.execute(
-                    """UPDATE targets SET enabled=0, updated_at=?
-                       WHERE source='csv' AND enabled=1 AND EXISTS (
-                         SELECT 1 FROM targets n
-                         WHERE n.source='netbox' AND n.enabled=1
-                           AND n.name=targets.name AND n.ip=targets.ip)""",
-                    (now,),
-                )
-            self._conn.commit()
-
-    # ---------- 後台管理 ----------
-
-    def add_manual_target(self, t):
-        """新增自訂設備（source='manual'）。同名同 IP 已存在則更新並啟用。"""
-        now = int(time.time())
-        with self._lock:
-            row = self._conn.execute(
-                "SELECT id FROM targets WHERE source='manual' AND name=? AND ip=?",
-                (t["name"], t["ip"]),
-            ).fetchone()
-            values = (
-                t["name"], t["ip"], t.get("group_region_tag", ""),
-                t.get("group_region", ""), t.get("group_site", ""),
-                t.get("device_model", ""), t.get("platform", ""),
-            )
-            if row:
-                self._conn.execute(
-                    """UPDATE targets SET name=?, ip=?, group_region_tag=?,
-                       group_region=?, group_site=?, device_model=?, platform=?,
-                       enabled=1, updated_at=? WHERE id=?""",
-                    values + (now, row["id"]),
-                )
-                tid = row["id"]
-            else:
-                cur = self._conn.execute(
-                    """INSERT INTO targets (name, ip, group_region_tag, group_region,
-                       group_site, device_model, platform, source, source_id,
-                       enabled, created_at, updated_at)
-                       VALUES (?,?,?,?,?,?,?,'manual','',1,?,?)""",
-                    values + (now, now),
-                )
-                tid = cur.lastrowid
-            self._conn.commit()
-            return tid
-
-    def set_target_enabled(self, target_id, enabled):
-        with self._lock:
-            self._conn.execute(
-                "UPDATE targets SET enabled=?, updated_at=? WHERE id=?",
-                (1 if enabled else 0, int(time.time()), target_id),
-            )
-            self._conn.commit()
-
-    def delete_target(self, target_id):
-        """刪除 target 與其量測歷史（僅供後台手動刪除）。"""
-        with self._lock:
-            for table in ("samples_1min", "agg_5min", "agg_1hour"):
-                self._conn.execute(
-                    f"DELETE FROM {table} WHERE target_id=?", (target_id,))
-            self._conn.execute("DELETE FROM targets WHERE id=?", (target_id,))
             self._conn.commit()
 
     def list_targets(self, enabled_only=True):
@@ -327,29 +264,6 @@ class Storage:
                 (target_id, now - range_seconds),
             ).fetchall()
             return [dict(r) for r in rows]
-
-    def mini_series(self, range_seconds=3 * 3600, bucket_seconds=300):
-        """總覽迷你圖用：所有啟用 target 最近 N 小時、每 bucket 一點的中位數/掉包。
-
-        回傳 {target_id: [[ts, median_ms, loss_pct], ...]}，median 可為 None（全掉包）。
-        """
-        now = int(time.time())
-        with self._lock:
-            rows = self._conn.execute(
-                """SELECT s.target_id, (s.ts / ?) * ? AS bucket,
-                          AVG(s.median_ms) AS median_ms, AVG(s.loss_pct) AS loss_pct
-                   FROM samples_1min s
-                   JOIN targets t ON t.id = s.target_id AND t.enabled = 1
-                   WHERE s.ts >= ?
-                   GROUP BY s.target_id, bucket
-                   ORDER BY s.target_id, bucket""",
-                (bucket_seconds, bucket_seconds, now - range_seconds),
-            ).fetchall()
-        out = {}
-        for r in rows:
-            out.setdefault(r["target_id"], []).append(
-                [r["bucket"], r["median_ms"], r["loss_pct"]])
-        return out
 
     def stats(self):
         with self._lock:
