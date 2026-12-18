@@ -16,6 +16,7 @@
 """
 
 import argparse
+from collections import Counter
 import json
 import os
 import sys
@@ -57,7 +58,9 @@ def do_netbox_sync(store, cfg):
         log(f"NetBox 同步失敗：{e}")
         return False
     store.upsert_targets(targets, source="netbox")
-    log(f"NetBox 同步完成：{len(targets)} 台 SD-WAN target")
+    by_role = Counter(t.get("role") or "未標示 Role" for t in targets)
+    detail = "、".join(f"{role} {n} 台" for role, n in sorted(by_role.items()))
+    log(f"NetBox 同步完成：共 {len(targets)} 台（{detail}）")
     return True
 
 
@@ -101,7 +104,9 @@ def main():
             targets = sync_mod.parse_netbox_csv(
                 f.read(), roles=cfg.get("import", {}).get("roles"))
         store.upsert_targets(targets, source="csv")
-        log(f"CSV 匯入完成：{len(targets)} 台 target")
+        by_role = Counter(t.get("role") or "未標示 Role" for t in targets)
+        detail = "、".join(f"{role} {n} 台" for role, n in sorted(by_role.items()))
+        log(f"CSV 匯入完成：共 {len(targets)} 台（{detail}）")
         return 0
     if args.sync:
         cfg["netbox"]["enabled"] = True

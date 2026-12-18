@@ -74,6 +74,7 @@ def fetch_netbox_targets(cfg, roles=None):
                            .get("address", ""))
             if not ip or not dev.get("name"):
                 continue
+            role = dev.get("role") or dev.get("device_role") or {}
             site = dev.get("site") or {}
             region = site.get("region") or {}
             targets.append({
@@ -84,6 +85,7 @@ def fetch_netbox_targets(cfg, roles=None):
                 "group_site": site.get("name", ""),
                 "device_model": (dev.get("device_type") or {}).get("model", ""),
                 "platform": (dev.get("platform") or {}).get("name", ""),
+                "role": role.get("name", "") if isinstance(role, dict) else str(role),
                 "source_id": str(dev.get("id", "")),
             })
         url = data.get("next")
@@ -135,6 +137,7 @@ def parse_netbox_csv(text, roles=None):
             "group_site": get(row, "Site"),
             "device_model": get(row, "Type", "Device Type"),
             "platform": get(row, "Platform"),
+            "role": role,
             "source_id": get(row, "ID"),
         })
     return targets
