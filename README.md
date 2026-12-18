@@ -37,6 +37,26 @@ crontab -e
 # @reboot cd ~/network-monitor && ./start.sh
 ```
 
+### 沒有 crontab 權限時：登入自動啟動
+
+公司主機若鎖 crontab（`crontab -e` 無權限），改把下面這段加進 `~/.bashrc`
+（shell 是 zsh 就加進 `~/.zshrc`，`echo $SHELL` 可確認）。
+之後每次 SSH 登入會檢查監控程序，不在就自動啟動；程序還在跑不會重複啟動。
+
+```bash
+cat >> ~/.bashrc <<'EOF'
+
+# network-monitor 自動啟動檢查
+if [ -d "$HOME/network-monitor" ]; then
+    if [ ! -f "$HOME/network-monitor/monitor.pid" ] || ! kill -0 "$(cat "$HOME/network-monitor/monitor.pid" 2>/dev/null)" 2>/dev/null; then
+        (cd "$HOME/network-monitor" && ./start.sh >/dev/null 2>&1)
+    fi
+fi
+EOF
+```
+
+驗證：登出再登入，`ps aux | grep monitor.py` 或直接開 Dashboard。
+
 停止：`./stop.sh`；看 log：`tail -f monitor.log`
 
 ## 設定重點（config.json）
