@@ -12,6 +12,8 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
+import sync as sync_mod
+
 INDEX_HTML = """<!DOCTYPE html>
 <html lang="zh-TW"><head><meta charset="utf-8">
 <title>DC–Branch 網路監控</title>
@@ -30,8 +32,19 @@ tr:hover{background:#1c1c1c} a{color:#9cf;text-decoration:none}
 .dot.green{background:#3d3}.dot.yellow{background:#fc3}.dot.red{background:#f44}.dot.gray{background:#666}
 .arrow{display:inline-block;width:14px;color:#888}
 canvas.mini{width:180px;height:36px;background:#181818;vertical-align:middle}
+.nb-icon{cursor:pointer;margin-left:6px;vertical-align:-3px}
+.nb-icon:hover{opacity:.75}
+#modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.65);z-index:10}
+#modal-box{background:#1c1c1c;border:1px solid #444;border-radius:8px;max-width:560px;
+margin:8vh auto;padding:18px 22px;max-height:80vh;overflow:auto}
+#modal-box h3{margin:0 0 10px;color:#9cf}
+#modal-box table{font-size:13px}
+#modal-box td:first-child{color:#999;width:130px}
+#modal-close{float:right;background:#333;color:#ddd;border:1px solid #555;
+border-radius:4px;padding:3px 12px;cursor:pointer}
 </style></head><body>
-<h1>DC–Branch 網路監控</h1>
+<h1>DC–Branch 網路監控 <a href="/admin" style="font-size:13px">⚙ 後台管理</a></h1>
+<div id="modal"><div id="modal-box"><button id="modal-close" onclick="closeModal()">關閉</button><h3 id="modal-title">設備詳細資料</h3><div id="modal-body">載入中…</div></div></div>
 <div class="summary" id="summary">載入中…</div>
 <div id="content"></div>
 <script>
@@ -66,6 +79,30 @@ function drawMini(cv,pts){
     const x=X(p[0]),y=Y(p[1]); started?ctx.lineTo(x,y):ctx.moveTo(x,y); started=true; });
   ctx.strokeStyle='#6af';ctx.lineWidth=1.2;ctx.stroke();
 }
+
+// NetBox 設備 icon（router 圖示，內嵌 SVG 離線可用）；點開詳細資料彈窗，不開新頁
+const NB_ICON='<svg class="nb-icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#6af" stroke-width="1.8" title="NetBox 詳細資料"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5v4M12 16.5v4M3.5 12h4M16.5 12h4"/><path d="M9.5 6l2.5-2.5L14.5 6M14.5 18l-2.5 2.5L9.5 18M6 14.5L3.5 12 6 9.5M18 9.5l2.5 2.5L18 14.5"/></svg>';
+function esc(v){return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;');}
+async function showDevice(id,name){
+  const m=document.getElementById('modal');m.style.display='block';
+  document.getElementById('modal-title').textContent=name+' — NetBox 詳細資料';
+  const body=document.getElementById('modal-body');body.textContent='載入中…';
+  try{
+    const r=await fetch('/api/device?id='+id);const d=await r.json();
+    if(d.error){body.textContent='查詢失敗：'+d.error;return;}
+    const rows=[['狀態',d.status],['Role',d.role],['型號',d.device_type],
+      ['製造商',d.manufacturer],['Platform',d.platform],['序號',d.serial],
+      ['Asset Tag',d.asset_tag],['Site',d.site],['Region',d.region],
+      ['Location',d.location],['Rack',d.rack],['Primary IPv4',d.primary_ip4],
+      ['Primary IPv6',d.primary_ip6],['Tags',(d.tags||[]).join(', ')],
+      ['備註',d.comments],['最後更新',d.last_updated]];
+    body.innerHTML='<table>'+rows.filter(r=>r[1]).map(r=>
+      `<tr><td>${r[0]}</td><td>${esc(r[1])}</td></tr>`).join('')+'</table>';
+  }catch(e){body.textContent='查詢失敗：'+e;}
+}
+function closeModal(){document.getElementById('modal').style.display='none';}
+document.getElementById('modal').addEventListener('click',e=>{
+  if(e.target.id==='modal')closeModal();});
 function toggleSite(key){
   expanded.has(key)?expanded.delete(key):expanded.add(key);
   document.querySelectorAll(`tr[data-site="${CSS.escape(key)}"]`).forEach(tr=>{
@@ -127,7 +164,7 @@ async function load(){
         <td></td><td></td><td></td><td></td></tr>`;
       for(const t of devs){
         html+=`<tr class="device-row" data-site="${key}" style="display:${isOpen?'':'none'}">
-          <td><span class="dot ${t.loss_pct==null?'gray':(reachable(t)?'green':'red')}"></span><a href="/target?id=${t.id}">${t.name}</a></td>
+          <td><span class="dot ${t.loss_pct==null?'gray':(reachable(t)?'green':'red')}"></span><a href="/target?id=${t.id}">${t.name}</a>${t.source==='netbox'?`<span onclick="showDevice(${t.id},'${t.name.replace(/'/g,"\\'")}')">${NB_ICON}</span>`:''}</td>
           <td>${t.ip}</td>
           <td class="${cls(t.median_ms,th.latency_warn_ms,th.latency_crit_ms)}">${fmt(t.median_ms,' ms')}</td>
           <td>${fmt(t.min_ms,'')}–${fmt(t.max_ms,' ms')}</td>
@@ -247,6 +284,102 @@ window.addEventListener('resize',load);
 </script></body></html>"""
 
 
+ADMIN_HTML = """<!DOCTYPE html>
+<html lang="zh-TW"><head><meta charset="utf-8">
+<title>後台管理 — DC–Branch 網路監控</title>
+<style>
+body{font-family:system-ui,sans-serif;margin:20px;background:#111;color:#ddd}
+h1{font-size:20px} h2{font-size:16px;color:#9cf;margin:26px 0 8px}
+table{border-collapse:collapse;width:100%;font-size:13px}
+th,td{border-bottom:1px solid #333;padding:5px 8px;text-align:left}
+tr:hover{background:#1c1c1c} a{color:#9cf;text-decoration:none}
+input,select{background:#1c1c1c;color:#ddd;border:1px solid #444;border-radius:4px;
+padding:5px 8px;margin:0 6px 8px 0}
+button{background:#245;color:#ddd;border:1px solid #468;border-radius:4px;
+padding:5px 14px;cursor:pointer}
+button.danger{background:#522;border-color:#844}
+button.plain{background:#222;border-color:#444}
+.off{color:#777}.src{color:#9cf}
+#msg{color:#7d7;font-size:13px;margin-left:10px}
+</style></head><body>
+<p><a href="/">← 回總覽</a></p>
+<h1>後台管理</h1>
+
+<h2>新增自訂設備</h2>
+<div>
+  <input id="f-name" placeholder="設備名稱（hostname）" size="22">
+  <input id="f-ip" placeholder="IP" size="16">
+  <input id="f-catalog" placeholder="Catalog（分組，如 APAC）" size="20" list="catalogs">
+  <datalist id="catalogs"></datalist>
+  <input id="f-site" placeholder="Site" size="20" list="sites">
+  <datalist id="sites"></datalist>
+  <input id="f-model" placeholder="型號（可空）" size="16">
+  <button onclick="addTarget()">新增</button><span id="msg"></span>
+  <div style="color:#888;font-size:12px">Catalog / Site 可直接打新的名稱，就會建立新分組；打既有名稱則歸入該組。</div>
+</div>
+
+<h2>監控設備清單 <span id="count" style="color:#888;font-size:13px"></span></h2>
+<input id="filter" placeholder="篩選：名稱 / IP / Site / 來源" size="34" oninput="render()">
+<div id="content">載入中…</div>
+
+<script>
+let all=[];
+function esc(v){return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;');}
+async function load(){
+  const r=await fetch('/api/admin/targets');all=await r.json();
+  const cats=[...new Set(all.map(t=>t.group_region_tag).filter(Boolean))];
+  const sites=[...new Set(all.map(t=>t.group_site).filter(Boolean))];
+  document.getElementById('catalogs').innerHTML=cats.map(c=>`<option value="${esc(c)}">`).join('');
+  document.getElementById('sites').innerHTML=sites.map(c=>`<option value="${esc(c)}">`).join('');
+  render();
+}
+function render(){
+  const q=document.getElementById('filter').value.toLowerCase();
+  const rows=all.filter(t=>!q||[t.name,t.ip,t.group_site,t.group_region_tag,t.source]
+    .join(' ').toLowerCase().includes(q));
+  document.getElementById('count').textContent=
+    `共 ${all.length} 台（啟用 ${all.filter(t=>t.enabled).length}）`+
+    (q?`，篩選後 ${rows.length} 台`:'');
+  let html='<table><tr><th>名稱</th><th>IP</th><th>Catalog</th><th>Site</th>'+
+    '<th>型號</th><th>來源</th><th>狀態</th><th>操作</th></tr>';
+  for(const t of rows){
+    html+=`<tr class="${t.enabled?'':'off'}"><td>${esc(t.name)}</td><td>${esc(t.ip)}</td>`+
+      `<td>${esc(t.group_region_tag)}</td><td>${esc(t.group_site)}</td>`+
+      `<td>${esc(t.device_model)}</td><td class="src">${esc(t.source)}</td>`+
+      `<td>${t.enabled?'啟用':'停用'}</td><td>`+
+      `<button class="plain" onclick="toggle(${t.id},${t.enabled?0:1})">${t.enabled?'停用':'啟用'}</button> `+
+      `<button class="danger" onclick="del(${t.id},'${esc(t.name).replace(/'/g,"\\\\'")}')">刪除</button></td></tr>`;
+  }
+  document.getElementById('content').innerHTML=html+'</table>';
+}
+async function post(url,data){
+  const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify(data)});
+  return r.json();
+}
+async function addTarget(){
+  const name=document.getElementById('f-name').value.trim();
+  const ip=document.getElementById('f-ip').value.trim();
+  if(!name||!ip){alert('名稱和 IP 必填');return;}
+  const d=await post('/api/admin/add',{name,ip,
+    group_region_tag:document.getElementById('f-catalog').value.trim(),
+    group_site:document.getElementById('f-site').value.trim(),
+    device_model:document.getElementById('f-model').value.trim()});
+  document.getElementById('msg').textContent=d.error?('失敗：'+d.error):('已新增 '+name);
+  if(!d.error){document.getElementById('f-name').value='';
+    document.getElementById('f-ip').value='';load();}
+}
+async function toggle(id,enabled){await post('/api/admin/toggle',{id,enabled});load();}
+async function del(id,name){
+  if(!confirm('刪除 '+name+'？量測歷史也會一起刪除。'+
+    '\\n（netbox/csv 來源的設備下次同步/匯入會再回來）'))return;
+  await post('/api/admin/delete',{id});load();
+}
+load();
+</script></body></html>"""
+
+
+
 def make_handler(storage, cfg):
     username = cfg["dashboard"].get("username", "")
     password = cfg["dashboard"].get("password", "")
@@ -281,6 +414,32 @@ def make_handler(storage, cfg):
                 self._send(200, INDEX_HTML)
             elif parsed.path == "/target":
                 self._send(200, TARGET_HTML)
+            elif parsed.path == "/admin":
+                self._send(200, ADMIN_HTML)
+            elif parsed.path == "/api/device":
+                qs = parse_qs(parsed.query)
+                try:
+                    tid = int(qs["id"][0])
+                except (KeyError, ValueError, IndexError):
+                    self._send(400, "bad request", "text/plain")
+                    return
+                target = next((t for t in storage.list_targets(enabled_only=False)
+                               if t["id"] == tid), None)
+                if not target or target["source"] != "netbox" or not target["source_id"]:
+                    self._send(200, json.dumps({"error": "非 NetBox 同步設備"}),
+                               "application/json; charset=utf-8")
+                    return
+                try:
+                    detail = sync_mod.fetch_netbox_device(
+                        cfg["netbox"], target["source_id"])
+                    body = json.dumps(detail, ensure_ascii=False)
+                except Exception as e:
+                    body = json.dumps({"error": str(e)}, ensure_ascii=False)
+                self._send(200, body, "application/json; charset=utf-8")
+            elif parsed.path == "/api/admin/targets":
+                body = json.dumps(storage.list_targets(enabled_only=False),
+                                  ensure_ascii=False)
+                self._send(200, body, "application/json; charset=utf-8")
             elif parsed.path == "/api/status":
                 body = json.dumps({
                     "targets": storage.latest_status(),
@@ -310,6 +469,46 @@ def make_handler(storage, cfg):
                 self._send(200, body, "application/json; charset=utf-8")
             elif parsed.path == "/api/stats":
                 self._send(200, json.dumps(storage.stats()),
+                           "application/json; charset=utf-8")
+            else:
+                self._send(404, "not found", "text/plain")
+
+        def do_POST(self):
+            if not self._auth_ok():
+                self.send_response(401)
+                self.send_header("WWW-Authenticate", 'Basic realm="network-monitor"')
+                self.end_headers()
+                return
+            parsed = urlparse(self.path)
+            try:
+                length = int(self.headers.get("Content-Length", 0))
+                data = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+            except (ValueError, UnicodeDecodeError):
+                self._send(400, json.dumps({"error": "bad json"}),
+                           "application/json; charset=utf-8")
+                return
+            if parsed.path == "/api/admin/add":
+                name = str(data.get("name", "")).strip()
+                ip = str(data.get("ip", "")).strip().split("/")[0]
+                if not name or not ip:
+                    self._send(200, json.dumps({"error": "名稱和 IP 必填"}),
+                               "application/json; charset=utf-8")
+                    return
+                tid = storage.add_manual_target({
+                    "name": name, "ip": ip,
+                    "group_region_tag": str(data.get("group_region_tag", "")).strip(),
+                    "group_site": str(data.get("group_site", "")).strip(),
+                    "device_model": str(data.get("device_model", "")).strip(),
+                })
+                self._send(200, json.dumps({"ok": True, "id": tid}),
+                           "application/json; charset=utf-8")
+            elif parsed.path == "/api/admin/toggle":
+                storage.set_target_enabled(int(data["id"]), bool(data.get("enabled")))
+                self._send(200, json.dumps({"ok": True}),
+                           "application/json; charset=utf-8")
+            elif parsed.path == "/api/admin/delete":
+                storage.delete_target(int(data["id"]))
+                self._send(200, json.dumps({"ok": True}),
                            "application/json; charset=utf-8")
             else:
                 self._send(404, "not found", "text/plain")

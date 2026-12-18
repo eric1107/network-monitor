@@ -92,6 +92,51 @@ def fetch_netbox_targets(cfg, roles=None):
     return targets
 
 
+def fetch_netbox_device(cfg, device_id):
+    """查單台 NetBox 設備詳細資料（Dashboard 彈窗用）。回傳整理過的 dict。"""
+    base = cfg["base_url"].rstrip("/")
+    token = str(cfg["token"]).strip()
+    auth = f"Bearer {token}" if token.startswith("nbt_") else f"Token {token}"
+    url = f"{base}/api/dcim/devices/{device_id}/"
+    req = urllib.request.Request(url, headers={
+        "Authorization": auth, "Accept": "application/json"})
+    ctx = None
+    if not cfg.get("verify_tls", True):
+        ctx = ssl._create_unverified_context()
+    try:
+        with urllib.request.urlopen(req, timeout=15, context=ctx) as resp:
+            dev = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", "replace")[:300]
+        raise RuntimeError(f"NetBox API HTTP {e.code}：{body}") from e
+
+    def name_of(v):
+        return v.get("name", "") if isinstance(v, dict) else (v or "")
+
+    site = dev.get("site") or {}
+    return {
+        "name": dev.get("name", ""),
+        "status": (dev.get("status") or {}).get("label", "")
+                  if isinstance(dev.get("status"), dict) else dev.get("status", ""),
+        "role": name_of(dev.get("role")),
+        "device_type": name_of(dev.get("device_type")),
+        "manufacturer": name_of((dev.get("device_type") or {}).get("manufacturer")),
+        "platform": name_of(dev.get("platform")),
+        "serial": dev.get("serial", ""),
+        "asset_tag": dev.get("asset_tag", ""),
+        "site": name_of(site),
+        "region": name_of(site.get("region")),
+        "location": name_of(dev.get("location")),
+        "rack": name_of(dev.get("rack")),
+        "primary_ip4": _clean_ip((dev.get("primary_ip4") or {}).get("address", "")),
+        "primary_ip6": _clean_ip((dev.get("primary_ip6") or {}).get("address", "")),
+        "tags": [name_of(t) for t in dev.get("tags") or []],
+        "comments": dev.get("comments", ""),
+        "last_updated": dev.get("last_updated", ""),
+        "url": dev.get("url", ""),
+    }
+
+
 # ---------- NetBox CSV 匯入 ----------
 
 def parse_netbox_csv(text, roles=None):

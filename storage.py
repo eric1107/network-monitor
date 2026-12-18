@@ -128,6 +128,69 @@ class Storage:
                         "UPDATE targets SET enabled=0, updated_at=? WHERE id=?",
                         (now, r["id"]),
                     )
+            # 去重：netbox 同步後，停用同名同 IP 的 csv 舊 target
+            # （CSV 匯入與 API 同步是同一批設備，避免重複監控）
+            if source == "netbox":
+                self._conn.execute(
+                    """UPDATE targets SET enabled=0, updated_at=?
+                       WHERE source='csv' AND enabled=1 AND EXISTS (
+                         SELECT 1 FROM targets n
+                         WHERE n.source='netbox' AND n.enabled=1
+                           AND n.name=targets.name AND n.ip=targets.ip)""",
+                    (now,),
+                )
+            self._conn.commit()
+
+    # ---------- 後台管理 ----------
+
+    def add_manual_target(self, t):
+        """新增自訂設備（source='manual'）。同名同 IP 已存在則更新並啟用。"""
+        now = int(time.time())
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT id FROM targets WHERE source='manual' AND name=? AND ip=?",
+                (t["name"], t["ip"]),
+            ).fetchone()
+            values = (
+                t["name"], t["ip"], t.get("group_region_tag", ""),
+                t.get("group_region", ""), t.get("group_site", ""),
+                t.get("device_model", ""), t.get("platform", ""),
+            )
+            if row:
+                self._conn.execute(
+                    """UPDATE targets SET name=?, ip=?, group_region_tag=?,
+                       group_region=?, group_site=?, device_model=?, platform=?,
+                       enabled=1, updated_at=? WHERE id=?""",
+                    values + (now, row["id"]),
+                )
+                tid = row["id"]
+            else:
+                cur = self._conn.execute(
+                    """INSERT INTO targets (name, ip, group_region_tag, group_region,
+                       group_site, device_model, platform, source, source_id,
+                       enabled, created_at, updated_at)
+                       VALUES (?,?,?,?,?,?,?,'manual','',1,?,?)""",
+                    values + (now, now),
+                )
+                tid = cur.lastrowid
+            self._conn.commit()
+            return tid
+
+    def set_target_enabled(self, target_id, enabled):
+        with self._lock:
+            self._conn.execute(
+                "UPDATE targets SET enabled=?, updated_at=? WHERE id=?",
+                (1 if enabled else 0, int(time.time()), target_id),
+            )
+            self._conn.commit()
+
+    def delete_target(self, target_id):
+        """刪除 target 與其量測歷史（僅供後台手動刪除）。"""
+        with self._lock:
+            for table in ("samples_1min", "agg_5min", "agg_1hour"):
+                self._conn.execute(
+                    f"DELETE FROM {table} WHERE target_id=?", (target_id,))
+            self._conn.execute("DELETE FROM targets WHERE id=?", (target_id,))
             self._conn.commit()
 
     def list_targets(self, enabled_only=True):

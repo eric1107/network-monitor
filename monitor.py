@@ -43,9 +43,10 @@ def load_config(path):
 
 def apply_manual_targets(store, cfg):
     targets = sync_mod.manual_targets(cfg)
-    # 即使清單為空也對帳，讓已移除的手動 target（含舊範例）自動停用
-    store.upsert_targets(targets, source="manual")
-    log(f"手動 target：{len(targets)} 台")
+    if targets:
+        # config 有列才對帳；清單為空時不動 manual（保留後台新增的自訂設備）
+        store.upsert_targets(targets, source="manual")
+    log(f"config 手動 target：{len(targets)} 台")
 
 
 def do_netbox_sync(store, cfg):
