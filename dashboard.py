@@ -23,6 +23,12 @@ th,td{border-bottom:1px solid #333;padding:5px 8px;text-align:left}
 tr:hover{background:#1c1c1c} a{color:#9cf;text-decoration:none}
 .ok{color:#7d7}.warn{color:#fd6}.crit{color:#f77}.nodata{color:#888}
 .summary{color:#aaa;font-size:13px}
+.site-row{cursor:pointer;background:#181818;font-weight:600}
+.site-row:hover{background:#202020}
+.device-row td:first-child{padding-left:34px}
+.dot{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:8px;vertical-align:-1px}
+.dot.green{background:#3d3}.dot.yellow{background:#fc3}.dot.red{background:#f44}.dot.gray{background:#666}
+.arrow{display:inline-block;width:14px;color:#888}
 </style></head><body>
 <h1>DC–Branch 網路監控</h1>
 <div class="summary" id="summary">載入中…</div>
@@ -30,6 +36,25 @@ tr:hover{background:#1c1c1c} a{color:#9cf;text-decoration:none}
 <script>
 function cls(v,warn,crit){ if(v==null) return 'nodata'; if(v>=crit) return 'crit'; if(v>=warn) return 'warn'; return 'ok'; }
 function fmt(v,suffix){ return v==null ? '—' : v.toFixed(1)+suffix; }
+// 設備連通判定：有延遲數據=連得到；掉包100%或無數據=連不到
+function reachable(t){ return t.median_ms!=null; }
+// Site 紅綠燈：綠=全連得到、黃=部分連不到、紅=全部連不到、灰=尚無數據
+function siteLight(devices){
+  const withData=devices.filter(t=>t.loss_pct!=null);
+  if(!withData.length) return 'gray';
+  const up=withData.filter(reachable).length;
+  if(up===withData.length) return 'green';
+  if(up===0) return 'red';
+  return 'yellow';
+}
+const expanded=new Set();  // 記住展開的 Site，自動更新時不收合
+function toggleSite(key){
+  expanded.has(key)?expanded.delete(key):expanded.add(key);
+  document.querySelectorAll(`tr[data-site="${CSS.escape(key)}"]`).forEach(tr=>{
+    tr.style.display=expanded.has(key)?'':'none';});
+  const arrow=document.querySelector(`span[data-arrow="${CSS.escape(key)}"]`);
+  if(arrow) arrow.textContent=expanded.has(key)?'▾':'▸';
+}
 async function load(){
   const r = await fetch('/api/status'); const d = await r.json();
   const th = d.threshold;
@@ -40,24 +65,56 @@ async function load(){
     else if((t.median_ms>=th.latency_warn_ms)||(t.loss_pct>=th.loss_warn_pct)) warn++;
     else ok++;
   });
+  // 兩層分組：Region Tag → Site → 設備
+  const regions={};
+  d.targets.forEach(t=>{
+    const g=t.group_region_tag||'未分組';
+    const s=t.group_site||'（未命名 Site）';
+    regions[g]=regions[g]||{};
+    (regions[g][s]=regions[g][s]||[]).push(t);
+  });
+  let siteTotal=0,siteRed=0,siteYellow=0;
+  Object.values(regions).forEach(sites=>Object.values(sites).forEach(devs=>{
+    siteTotal++;
+    const light=siteLight(devs);
+    if(light==='red')siteRed++; else if(light==='yellow')siteYellow++;
+  }));
   document.getElementById('summary').textContent =
-    `共 ${d.targets.length} 台｜正常 ${ok}｜警告 ${warn}｜異常 ${crit}｜無數據 ${nodata}｜更新 ${new Date().toLocaleTimeString()}`;
-  // 異常置頂，其餘依分組
-  const score=t=> (t.loss_pct==null?-1:t.loss_pct*10 + (t.median_ms||0)/100);
-  const sorted=[...d.targets].sort((a,b)=>score(b)-score(a));
-  const groups={};
-  sorted.forEach(t=>{ const g=(t.group_region_tag||'未分組'); (groups[g]=groups[g]||[]).push(t); });
+    `共 ${siteTotal} 個 Site、${d.targets.length} 台設備｜Site 異常 ${siteRed}、部分異常 ${siteYellow}`+
+    `｜設備正常 ${ok}、警告 ${warn}、異常 ${crit}、無數據 ${nodata}｜更新 ${new Date().toLocaleTimeString()}`;
+  const lightOrder={red:0,yellow:1,gray:2,green:3};
   let html='';
-  for(const g of Object.keys(groups).sort()){
-    html+=`<h2>${g}（${groups[g].length}）</h2><table>
-      <tr><th>Site</th><th>設備</th><th>IP</th><th>延遲中位數</th><th>min–max</th><th>掉包</th><th>型號</th></tr>`;
-    for(const t of groups[g]){
-      html+=`<tr><td>${t.group_site||''}</td>
-        <td><a href="/target?id=${t.id}">${t.name}</a></td><td>${t.ip}</td>
-        <td class="${cls(t.median_ms,th.latency_warn_ms,th.latency_crit_ms)}">${fmt(t.median_ms,' ms')}</td>
-        <td>${fmt(t.min_ms,'')}–${fmt(t.max_ms,' ms')}</td>
-        <td class="${cls(t.loss_pct,th.loss_warn_pct,th.loss_crit_pct)}">${fmt(t.loss_pct,' %')}</td>
-        <td>${t.device_model||''}</td></tr>`;
+  for(const g of Object.keys(regions).sort()){
+    const sites=regions[g];
+    const siteNames=Object.keys(sites).sort((a,b)=>{
+      const la=lightOrder[siteLight(sites[a])], lb=lightOrder[siteLight(sites[b])];
+      return la!==lb?la-lb:a.localeCompare(b);});
+    const devCount=siteNames.reduce((n,s)=>n+sites[s].length,0);
+    html+=`<h2>${g}（${siteNames.length} 個 Site、${devCount} 台）</h2><table>
+      <tr><th>Site / 設備</th><th>IP</th><th>延遲中位數</th><th>min–max</th><th>掉包</th><th>型號</th></tr>`;
+    for(const s of siteNames){
+      const devs=[...sites[s]].sort((a,b)=>
+        (reachable(a)===reachable(b))?a.name.localeCompare(b.name):(reachable(a)?1:-1));
+      const light=siteLight(devs);
+      const up=devs.filter(reachable).length;
+      const best=Math.min(...devs.filter(reachable).map(t=>t.median_ms),Infinity);
+      const key=g+'|'+s;
+      const isOpen=expanded.has(key);
+      html+=`<tr class="site-row" onclick="toggleSite('${key.replace(/'/g,"\\'")}')">
+        <td><span class="arrow" data-arrow="${key}">${isOpen?'▾':'▸'}</span><span class="dot ${light}"></span>${s}
+          <span style="color:#888;font-weight:400">（${up}/${devs.length} 台連通）</span></td>
+        <td></td>
+        <td class="${cls(isFinite(best)?best:null,th.latency_warn_ms,th.latency_crit_ms)}">${isFinite(best)?best.toFixed(1)+' ms（最佳）':'—'}</td>
+        <td></td><td></td><td></td></tr>`;
+      for(const t of devs){
+        html+=`<tr class="device-row" data-site="${key}" style="display:${isOpen?'':'none'}">
+          <td><span class="dot ${t.loss_pct==null?'gray':(reachable(t)?'green':'red')}"></span><a href="/target?id=${t.id}">${t.name}</a></td>
+          <td>${t.ip}</td>
+          <td class="${cls(t.median_ms,th.latency_warn_ms,th.latency_crit_ms)}">${fmt(t.median_ms,' ms')}</td>
+          <td>${fmt(t.min_ms,'')}–${fmt(t.max_ms,' ms')}</td>
+          <td class="${cls(t.loss_pct,th.loss_warn_pct,th.loss_crit_pct)}">${fmt(t.loss_pct,' %')}</td>
+          <td>${t.device_model||''}</td></tr>`;
+      }
     }
     html+='</table>';
   }
