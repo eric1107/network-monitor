@@ -12,6 +12,7 @@ import csv
 import io
 import json
 import ssl
+import urllib.error
 import urllib.request
 
 REGION_TAGS = ("APAC", "AMEC", "China", "EMEA")
@@ -47,8 +48,11 @@ def fetch_netbox_targets(cfg, roles=None):
     role_param = "&".join(f"role={s}" for s in role_slugs)
     url = (f"{base}/api/dcim/devices/?{role_param}&status={status}"
            f"&limit=1000")
+    token = str(cfg["token"]).strip()
+    # NetBox 4.5+ 的 v2 token（nbt_ 開頭）用 Bearer；舊版 v1 用 Token
+    auth = f"Bearer {token}" if token.startswith("nbt_") else f"Token {token}"
     headers = {
-        "Authorization": f"Token {cfg['token']}",
+        "Authorization": auth,
         "Accept": "application/json",
     }
     ctx = None
@@ -58,8 +62,13 @@ def fetch_netbox_targets(cfg, roles=None):
     targets = []
     while url:
         req = urllib.request.Request(url, headers=headers)
-        with urllib.request.urlopen(req, timeout=30, context=ctx) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
+        try:
+            with urllib.request.urlopen(req, timeout=30, context=ctx) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            body = e.read().decode("utf-8", "replace")[:500]
+            raise RuntimeError(
+                f"NetBox API HTTP {e.code}（{url.split('?')[0]}）：{body}") from e
         for dev in data.get("results", []):
             ip = _clean_ip((dev.get("primary_ip4") or dev.get("primary_ip") or {})
                            .get("address", ""))
