@@ -16,7 +16,7 @@
 
 | v1.5.1 | 2026-12-18 19:42 | `5a204c4` | NetBox 詳細彈窗的 Region/Site/Location/Rack 改顯示完整資訊，比照 NetBox 畫面：Region 父層路徑（如 APAC / Taiwan）、Site Group / Site、父 Location / Location、Rack (U位 / Front)；需額外抓 sites/regions/locations API，抓不到時退回原本名稱 |
 
-| v1.6 | 2026-12-18 19:52 | （本 commit） | Site/Location 階層整合（為未來溫控整合準備，Location=機房名）：sync 多抓 regions/sites/locations 組完整路徑存入 DB（Region 路徑、Site Group、Location 名稱與完整路徑、Rack），CSV 匯入同步支援；總覽改 Catalog → Site → Location（機房列，紅黃綠燈）→ 設備三層樹狀；後台加 Region/Location/Rack 欄位、Location 篩選與新增表單欄位；舊 DB 自動補欄位，更新後跑一次 --sync 補齊 |
+| v1.6 | 2026-12-18 19:52 | `2c70fa8` | Site/Location 階層整合（為未來溫控整合準備，Location=機房名）：sync 多抓 regions/sites/locations 組完整路徑存入 DB（Region 路徑、Site Group、Location 名稱與完整路徑、Rack），CSV 匯入同步支援；總覽改 Catalog → Site → Location（機房列，紅黃綠燈）→ 設備三層樹狀；後台加 Region/Location/Rack 欄位、Location 篩選與新增表單欄位；舊 DB 自動補欄位，更新後跑一次 --sync 補齊 |
 
 ## 備註
 
