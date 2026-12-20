@@ -20,7 +20,7 @@
 
 | v1.7 | 2026-12-19 早上 | `849ced1` | 設備詳細資料改讀同步快取：sync/CSV 匯入一併存 Role、製造商、序號、Asset Tag、Tags、狀態、備註、IPv6、Rack U 位/面與 NetBox 最後更新時間，彈窗不再即時打 NetBox API、秒開（更新後跑一次 --sync 補齊）；hostname 後加 web（https，config `dashboard.device_web_scheme` 可改 http）與 ssh 直連 icon；修正後台新增自訂設備 Location 未寫入 |
 
-| v1.8 | 2026-12-20 22:55 | 待推 | Availability／Performance：首頁 KPI 與依設備類型／區域堆疊條（點選篩選）、Daily／Weekly／Monthly／Yearly Rolling 與 Calendar 可用率、Site 服務可用率、Downtime／incident、設備 Performance 頁（latency／loss／jitter、baseline、事件原因、異常時段圖）、NTT-GIN SLA Reference（calendar month）；後台新增 NetBox 同步間隔／開關／Role／立即同步與量測、門檻、SLA、保留設定（覆寫存 DB、下一輪生效，token/base_url/帳密仍只留 config.json）；舊 DB 自動遷移與 Availability 回填 |
+| v1.8 | 2026-12-20 22:55 | `1ef89c1` | Availability／Performance：首頁 KPI 與依設備類型／區域堆疊條（點選篩選）、Daily／Weekly／Monthly／Yearly Rolling 與 Calendar 可用率、Site 服務可用率、Downtime／incident、設備 Performance 頁（latency／loss／jitter、baseline、事件原因、異常時段圖）、NTT-GIN SLA Reference（calendar month）；後台新增 NetBox 同步間隔／開關／Role／立即同步與量測、門檻、SLA、保留設定（覆寫存 DB、下一輪生效，token/base_url/帳密仍只留 config.json）；舊 DB 自動遷移與 Availability 回填 |
 
 ## 備註
 
