@@ -35,10 +35,16 @@ SETTING_DEFS = {
     "performance.baseline_crit_ratio": ("float", 1.0, 20, 2.0),
     "performance.baseline_crit_delta_ms": ("float", 0, 10000, 100),
     "sla.profile": ("enum",
-                    ("ntt_gin_backbone_reference",
+                    ("ntt_gin_ip_transit_reference",
+                     "ntt_gin_backbone_reference",
                      "ntt_gin_vlink_asia_reference",
                      "ntt_gin_global_virtual_link_reference"),
-                    None, "ntt_gin_backbone_reference"),
+                    None, "ntt_gin_ip_transit_reference"),
+    "sla.source_region": ("enum", ("APAC", "CHINA", "EMEA", "AMER"), None, "APAC"),
+    "sla.reference_warn_ratio": ("float", 1.0, 3.0, 1.10),
+    "sla.reference_warn_delta_ms": ("float", 0, 1000, 20),
+    "sla.reference_crit_ratio": ("float", 1.0, 5.0, 1.25),
+    "sla.reference_crit_delta_ms": ("float", 0, 2000, 50),
     "sla.packet_loss_pct": ("float", 0.001, 100, 0.1),
     "sla.average_jitter_ms": ("float", 0.001, 1000, 0.25),
     "sla.maximum_jitter_ms": ("float", 0.1, 10000, 10),
@@ -54,6 +60,7 @@ SETTING_DEFS = {
 }
 
 PROFILE_PACKET_LOSS = {
+    "ntt_gin_ip_transit_reference": 0.1,
     "ntt_gin_backbone_reference": 0.1,
     "ntt_gin_vlink_asia_reference": 0.1,
     "ntt_gin_global_virtual_link_reference": 0.3,
@@ -125,6 +132,8 @@ def validate_settings(values):
         ("performance.baseline_warn_ratio", "performance.baseline_crit_ratio"),
         ("performance.baseline_warn_delta_ms",
          "performance.baseline_crit_delta_ms"),
+        ("sla.reference_warn_ratio", "sla.reference_crit_ratio"),
+        ("sla.reference_warn_delta_ms", "sla.reference_crit_delta_ms"),
     ]
     for warn_key, crit_key in pairs:
         if warn_key in validated and crit_key in validated and \

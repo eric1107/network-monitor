@@ -22,6 +22,8 @@
 
 | v1.8 | 2026-12-20 22:55 | `1ef89c1` | Availability／Performance：首頁 KPI 與依設備類型／區域堆疊條（點選篩選）、Daily／Weekly／Monthly／Yearly Rolling 與 Calendar 可用率、Site 服務可用率、Downtime／incident、設備 Performance 頁（latency／loss／jitter、baseline、事件原因、異常時段圖）、NTT-GIN SLA Reference（calendar month）；後台新增 NetBox 同步間隔／開關／Role／立即同步與量測、門檻、SLA、保留設定（覆寫存 DB、下一輪生效，token/base_url/帳密仍只留 config.json）；舊 DB 自動遷移與 Availability 回填 |
 
+| v1.8.1 | 2026-12-20 23:02 | 待推 | NTT-GIN IP Transit 多軌延遲判定：同區／跨區路徑參考（APAC/CHINA 95ms、EMEA 285ms、AMER 130ms）加端到端 headroom（Warning max(cap×1.10,cap+20ms)、Critical max(cap×1.25,cap+50ms)，台北→歐洲約 314/356ms），與每台設備 28 天同時間觀測 baseline P95 及絕對故障門檻並行比較；原因標明觸發軌道，設備頁顯示多軌倍率，後台可調來源區域與倍數/增量 |
+
 ## 備註
 
 - 2026-12-18 19:24 先單獨推了 v1.5（commit `6afc30d`），隨後依版次順序補推 v1→v1.5 重建歷史，最新內容以 `26fe2f8`（v1.5）為準。

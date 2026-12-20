@@ -363,11 +363,15 @@ async function loadPerformance(){
   [fmt(st.latency_avg_ms,' ms'),'Latency average'],[fmt(st.latency_max_ms,' ms'),'Latency max'],
   [(av.warning_minutes||0)+' 分','Warning'],[(av.critical_minutes||0)+' 分','Critical']];
  document.getElementById('cards').innerHTML=cards.map(c=>`<div class="card"><div class="num">${c[0]}</div><div class="label">${c[1]}</div></div>`).join('');
- const b=perf.baseline,cfg=perf.performance_config;
- document.getElementById('baseline').innerHTML=b?
+ const b=perf.baseline,cfg=perf.performance_config,tr=perf.tracks||{},np=tr.ntt_path;
+ const trackHtml=np?`<div style="margin-bottom:10px"><strong>多軌比較</strong><br>
+  目前延遲 ${fmt(tr.current_ms,' ms')}｜[NTT路徑參考] ${esc(np.path)} 上限 ${fmt(np.reference_ms,' ms',0)}（${tr.ntt_ratio?tr.ntt_ratio.toFixed(2)+'×':'—'}），Warning ${fmt(np.warn_ms,' ms',0)}／Critical ${fmt(np.crit_ms,' ms',0)}<br>
+  [觀測Baseline] P95 ${b?fmt(b.p95_ms,' ms'):'learning'}（${tr.baseline_ratio?tr.baseline_ratio.toFixed(2)+'×':'—'}），Warning ${fmt(tr.baseline_warn_ms,' ms')}／Critical ${fmt(tr.baseline_crit_ms,' ms')}<br>
+  目前判定：${esc(tr.state||'')} — ${esc(tr.state_reason||'')}</div>`:'';
+ document.getElementById('baseline').innerHTML=trackHtml+(b?
   `同時間 baseline（過去 ${cfg.baseline_days} 天、${b.day_type==='weekend'?'週末':'工作日'} ${b.hour}:00 前後）：median <strong>${fmt(b.median_ms,' ms')}</strong>、P95 <strong>${fmt(b.p95_ms,' ms')}</strong>、樣本 ${b.samples}。`+
   `Warning 門檻約 ${fmt(Math.max(b.p95_ms*cfg.baseline_warn_ratio,b.median_ms+cfg.baseline_warn_delta_ms),' ms')}；Critical 門檻約 ${fmt(Math.max(b.p95_ms*cfg.baseline_crit_ratio,b.median_ms+cfg.baseline_crit_delta_ms),' ms')}。`
-  :'Baseline 資料尚不足（learning），目前先以絕對門檻判定；累積同時間歷史後自動啟用。';
+  :'Baseline 資料尚不足（learning），目前先以 NTT 路徑參考與絕對門檻判定；累積同時間歷史後自動啟用。');
  document.getElementById('events').innerHTML=perf.events.length?
  '<table><tr><th>開始</th><th>結束</th><th>持續</th><th>最高狀態</th><th>原因</th><th>Peak latency</th><th>Peak loss</th><th>Peak jitter</th></tr>'+
  perf.events.map(e=>`<tr><td>${new Date(e.start_ts*1000).toLocaleString()}</td><td>${e.end_ts?new Date(e.end_ts*1000).toLocaleString():'進行中'}</td><td>${e.duration_minutes} 分</td><td>${esc(e.peak_state)}</td><td>${esc(e.message||e.reason||'')}</td><td>${fmt(e.peak_latency_ms,' ms')}</td><td>${fmt(e.peak_loss_pct,' %')}</td><td>${fmt(e.peak_jitter_ms,' ms')}</td></tr>`).join('')+'</table>'
@@ -527,7 +531,12 @@ const FIELD_GROUPS={
   ['performance.baseline_crit_ratio','Baseline Critical 倍數','number',''],
   ['performance.baseline_crit_delta_ms','Baseline Critical 最小增量 ms','number','']],
  slaSettings:[
-  ['sla.profile','SLA profile','profile','切換後請確認 packet loss 門檻'],
+  ['sla.profile','SLA profile','profile','公司服務為 NTT-GIN IP Transit'],
+  ['sla.source_region','來源區域','sourceRegion','主要 DC 所在區域'],
+  ['sla.reference_warn_ratio','NTT 參考 Warning 倍數','number','乘路徑參考上限'],
+  ['sla.reference_warn_delta_ms','NTT 參考 Warning 最小增量 ms','number',''],
+  ['sla.reference_crit_ratio','NTT 參考 Critical 倍數','number','Asia→Europe 285×1.25≈356ms'],
+  ['sla.reference_crit_delta_ms','NTT 參考 Critical 最小增量 ms','number',''],
   ['sla.packet_loss_pct','Packet loss 上限 %','number','Backbone／VLink Asia 0.1；Global Virtual Link 0.3'],
   ['sla.average_jitter_ms','Average jitter 上限 ms','number','NTT 公開值 0.25 ms'],
   ['sla.maximum_jitter_ms','Maximum jitter 門檻 ms','number','NTT 公開值 10 ms'],
@@ -549,9 +558,11 @@ function fieldHtml([key,label,type,help]){
  let input='';
  if(type==='bool')input=`<select data-setting="${key}"><option value="true" ${value?'selected':''}>啟用</option><option value="false" ${!value?'selected':''}>停用</option></select>`;
  else if(type==='profile')input=`<select data-setting="${key}">
+  <option value="ntt_gin_ip_transit_reference" ${value==='ntt_gin_ip_transit_reference'?'selected':''}>NTT-GIN IP Transit</option>
   <option value="ntt_gin_backbone_reference" ${value==='ntt_gin_backbone_reference'?'selected':''}>NTT-GIN Backbone</option>
   <option value="ntt_gin_vlink_asia_reference" ${value==='ntt_gin_vlink_asia_reference'?'selected':''}>NTT-GIN VLink (Asia)</option>
   <option value="ntt_gin_global_virtual_link_reference" ${value==='ntt_gin_global_virtual_link_reference'?'selected':''}>NTT-GIN Global Virtual Link</option></select>`;
+ else if(type==='sourceRegion')input=`<select data-setting="${key}">${['APAC','CHINA','EMEA','AMER'].map(r=>`<option ${value===r?'selected':''}>${r}</option>`).join('')}</select>`;
  else if(type==='scheme')input=`<select data-setting="${key}"><option ${value==='https'?'selected':''}>https</option><option ${value==='http'?'selected':''}>http</option></select>`;
  else input=`<input data-setting="${key}" type="number" step="any" value="${esc(value)}">`;
  return `<div class="field"><label>${label} <span class="source">(${source})</span></label>${input}${help?`<div class="help">${help}</div>`:''}</div>`;

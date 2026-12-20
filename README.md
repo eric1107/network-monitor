@@ -1,4 +1,4 @@
-# DC–Branch 網路效能監控工具（Linux 版 v1.8）
+# DC–Branch 網路效能監控工具（Linux 版 v1.8.1）
 
 SmokePing 風格的 DC 到各 Branch SD-WAN 設備效能監控：每分鐘 ICMP ping 一輪，
 長期趨勢圖（中位數＋min/max 分布帶＋掉包著色），Dashboard 一眼看出異常 Branch。
@@ -10,7 +10,7 @@ SmokePing 風格的 DC 到各 Branch SD-WAN 設備效能監控：每分鐘 ICMP 
 - Dashboard 綁 8080，HTTP Basic Auth，圖表內嵌繪製、離線可用
 - Availability：Daily／Weekly／Monthly／Yearly 可用率、Downtime、事件與 Site 服務可用率
 - Performance：latency／packet loss／jitter、每台設備 baseline 異常判定與事件原因
-- NTT-GIN SLA Reference：以 calendar month 對照公開 SLA 參考值（非官方判定）
+- NTT-GIN IP Transit 多軌判定：同區／跨區路徑參考＋觀測 baseline P95＋絕對故障門檻；另有 calendar month SLA Reference（非官方判定）
 
 ## 快速開始
 
@@ -155,3 +155,9 @@ Location 是每一間機房的名稱，之後與溫控整合時用它對房間�
 - 更新 v1.8：覆蓋程式檔（新增 `settings.py` 與規格檔），保留 `config.json` 與
   `monitor.db`，重啟即可；舊 DB 會自動補欄位並回填尚在保留期內的 Availability。
   也可手動執行 `python3 monitor.py --backfill-availability`。
+
+- v1.8.1：確認服務為 NTT-GIN IP Transit 後，延遲判定改為多軌比較。NTT 路徑參考
+  APAC/CHINA 95ms、EMEA 285ms、AMER 130ms，端到端量測另加 headroom：
+  Warning `max(cap×1.10, cap+20ms)`、Critical `max(cap×1.25, cap+50ms)`
+  （台北→歐洲約 314/356ms）；同時與每台設備 28 天同時間 baseline P95 比較，
+  原因欄標明觸發軌道。後台可調整來源區域與倍數/增量。

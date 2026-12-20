@@ -423,3 +423,38 @@ Baseline 可由 `agg_5min` 即時計算並快取；不要求 v1.8 另建永久 b
 3. Daily／Weekly／Monthly／Yearly 首頁預設用 rolling period，或 calendar period。
 4. Warning／Critical 是否在首頁分開顯示，或合併成「告警」。
 5. 每輪 ping 是否由 5 包提高到 10 包，以改善 loss／jitter 統計。
+
+## 11. v1.8.1 補充：NTT-GIN IP Transit 多軌比較
+
+艾瑞克於 2026-12-20 確認公司服務為 **NTT-GIN IP Transit**。判定目的不是只做月 SLA 報表，而是把 NTT 同區／跨區路徑數字當成全球網路的營運參考，再與每台設備自己的觀測 baseline 並行比較。
+
+### 11.1 三軌
+
+1. **NTT 路徑參考軌**
+   - 來源區域預設 APAC（台北／主要 DC）。
+   - APAC／CHINA：Intra Asia 95 ms。
+   - EMEA：Asia to Europe 285 ms。
+   - AMER：Trans-Pacific 130 ms。
+   - Cloud／Others：無路徑對照，退回全域門檻。
+   - 本工具是端到端 ICMP，包含 access circuit、SD-WAN 與 Branch overhead，因此不直接以 NTT cap 當告警線：
+     - Warning：`max(cap × 1.10, cap + 20 ms)`
+     - Critical：`max(cap × 1.25, cap + 50 ms)`
+   - 例：台北→歐洲 cap 285 ms，Warning 約 314 ms，Critical 約 356 ms；持續超過約 350 ms 即視為明顯異常。
+   - APAC 例：cap 95 ms，Warning 115 ms，Critical 145 ms。
+   - AMER 例：cap 130 ms，Warning 150 ms，Critical 180 ms。
+2. **觀測 Baseline 軌**
+   - 每台設備過去 28 天、同時間、同工作日／週末的 median／P95。
+   - Warning：`max(P95 × 1.5, median + 30 ms)`。
+   - Critical：`max(P95 × 2.0, median + 100 ms)`。
+3. **絕對故障軌**
+   - Down、packet loss、jitter 與 600 ms 硬上限。
+
+### 11.2 合併規則
+
+- 任一軌達 Critical 且持續條件成立，設備為 Critical。
+- 任一軌達 Warning 且持續條件成立，設備為 Warning。
+- NTT Warning 另要求目前延遲高於 baseline P95（無 baseline 時不要求），避免某條路徑因 access overhead 長期穩定高於 cap 時永久 Warning；但超過 NTT Critical 門檻仍直接 Critical。
+- 目前延遲高於 NTT cap、但未達 Warning 門檻時，狀態可為 Up，原因欄顯示「高於 NTT 參考上限」的風險提示。
+- 原因欄以 `[NTT路徑參考]`、`[觀測Baseline]`、`[絕對門檻]` 標明是哪一軌觸發。
+- 設備 Performance 頁同時顯示目前延遲、NTT cap／倍率／Warning／Critical，以及 baseline P95／倍率／Warning／Critical。
+- 後台可調整來源區域、NTT Warning／Critical 倍數與最小增量；IP Transit packet loss 參考值為 0.1%。

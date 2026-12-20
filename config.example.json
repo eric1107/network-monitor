@@ -78,8 +78,8 @@
     "baseline_crit_delta_ms": 100
   },
   "sla": {
-    "_comment": "NTT-GIN 公開 SLA 參考值；實際服務類型、endpoint 與合約條款以公司合約為準。",
-    "profile": "ntt_gin_backbone_reference",
+    "_comment": "公司服務為 NTT-GIN IP Transit。公開 SLA 路徑上限作營運參考；端到端量測另加 headroom 判定 Warning/Critical，實際合約條款以合約為準。",
+    "profile": "ntt_gin_ip_transit_reference",
     "packet_loss_pct": 0.1,
     "average_jitter_ms": 0.25,
     "maximum_jitter_ms": 10,
@@ -90,6 +90,11 @@
       "CHINA": 95,
       "EMEA": 285,
       "AMER": 130
-    }
+    },
+    "source_region": "APAC",
+    "reference_warn_ratio": 1.1,
+    "reference_warn_delta_ms": 20,
+    "reference_crit_ratio": 1.25,
+    "reference_crit_delta_ms": 50
   }
 }

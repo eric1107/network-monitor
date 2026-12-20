@@ -36,7 +36,12 @@ DEFAULT_PERFORMANCE = {
 }
 
 DEFAULT_SLA = {
-    "profile": "ntt_gin_backbone_reference",
+    "profile": "ntt_gin_ip_transit_reference",
+    "source_region": "APAC",
+    "reference_warn_ratio": 1.10,
+    "reference_warn_delta_ms": 20,
+    "reference_crit_ratio": 1.25,
+    "reference_crit_delta_ms": 50,
     "packet_loss_pct": 0.1,
     "average_jitter_ms": 0.25,
     "maximum_jitter_ms": 10,
@@ -556,6 +561,33 @@ class Storage:
 
     # ---------- v1.8 Performance 判定 / Availability ----------
 
+    def _sla_path_locked(self, target):
+        """依來源區域與設備區域回傳 NTT-GIN IP Transit 路徑參考。"""
+        if not target:
+            return None
+        source = str(self.sla_cfg.get("source_region") or "APAC").upper()
+        region = self._region_group(dict(target))
+        ceilings = self.sla_cfg.get("latency_by_region_ms") or {}
+        cap = ceilings.get(region)
+        if cap is None:
+            return None
+        path_names = {
+            "APAC": "Intra Asia", "CHINA": "Intra Asia",
+            "EMEA": "Asia to Europe", "AMER": "Trans-Pacific",
+        }
+        warn = max(cap * float(self.sla_cfg.get("reference_warn_ratio") or 1.10),
+                   cap + float(self.sla_cfg.get("reference_warn_delta_ms") or 20))
+        crit = max(cap * float(self.sla_cfg.get("reference_crit_ratio") or 1.25),
+                   cap + float(self.sla_cfg.get("reference_crit_delta_ms") or 50))
+        return {
+            "source_region": source,
+            "target_region": region,
+            "path": path_names.get(region, region),
+            "reference_ms": float(cap),
+            "warn_ms": warn,
+            "crit_ms": crit,
+        }
+
     def _baseline_locked(self, target_id, ts):
         cfg = self.performance_cfg
         local = self._local_dt(ts)
@@ -607,6 +639,10 @@ class Storage:
         ).fetchall()
         recent = list(reversed(recent))
         baseline = self._baseline_locked(target_id, ts)
+        target = self._conn.execute(
+            "SELECT * FROM targets WHERE id=?", (target_id,)).fetchone()
+        sla_path = self._sla_path_locked(target)
+        notes = []
         reasons = []
         state = "up"
 
@@ -654,29 +690,52 @@ class Storage:
                 f"最近 {rolling} 分鐘掉包 {rolling_loss:.1f}% ≥ {cfg['loss_warn_pct']}%")
 
         if rolling_median is not None:
-            if rolling_median >= float(cfg["latency_crit_ms"]):
+            needed = min(3, len(medians))
+            # 軌道 A：NTT-GIN IP Transit 同區／跨區路徑參考。
+            # 端到端量測包含 access/Branch overhead，因此以 cap+headroom 判定；
+            # 例如 Asia→Europe cap 285ms，Warning 約 314ms、Critical 約 356ms。
+            if sla_path:
+                warn_hits = sum(1 for v in medians if v > sla_path["warn_ms"])
+                crit_hits = sum(1 for v in medians if v > sla_path["crit_ms"])
+                if rolling_median > sla_path["crit_ms"] and crit_hits >= needed:
+                    raise_state(
+                        "critical",
+                        f"[NTT路徑參考] {sla_path['path']} 延遲 "
+                        f"{rolling_median:.1f} ms，超過參考上限 "
+                        f"{sla_path['reference_ms']:.0f} ms 的 Critical 門檻 "
+                        f"{sla_path['crit_ms']:.0f} ms")
+                elif rolling_median > sla_path["warn_ms"] and warn_hits >= needed and (
+                        not baseline or rolling_median > baseline["p95_ms"]):
+                    raise_state(
+                        "warning",
+                        f"[NTT路徑參考] {sla_path['path']} 延遲 "
+                        f"{rolling_median:.1f} ms，超過參考上限 "
+                        f"{sla_path['reference_ms']:.0f} ms 的 Warning 門檻 "
+                        f"{sla_path['warn_ms']:.0f} ms")
+                elif rolling_median > sla_path["reference_ms"]:
+                    notes.append(
+                        f"[NTT路徑參考] 延遲 {rolling_median:.1f} ms 高於 "
+                        f"{sla_path['path']} 參考上限 "
+                        f"{sla_path['reference_ms']:.0f} ms，但未達營運告警門檻")
+            else:
+                # 無路徑對照（Cloud/Others）才退回全域延遲門檻。
+                if rolling_median >= float(cfg["latency_crit_ms"]):
+                    raise_state(
+                        "critical",
+                        f"[絕對門檻] 最近 {rolling} 分鐘延遲中位數 "
+                        f"{rolling_median:.1f} ms ≥ {cfg['latency_crit_ms']} ms")
+                elif rolling_median >= float(cfg["latency_warn_ms"]):
+                    raise_state(
+                        "warning",
+                        f"[絕對門檻] 最近 {rolling} 分鐘延遲中位數 "
+                        f"{rolling_median:.1f} ms ≥ {cfg['latency_warn_ms']} ms")
+            if sla_path and rolling_median >= float(cfg["latency_crit_ms"]):
                 raise_state(
                     "critical",
-                    f"最近 {rolling} 分鐘延遲中位數 {rolling_median:.1f} ms "
-                    f"≥ {cfg['latency_crit_ms']} ms")
-            elif rolling_median >= float(cfg["latency_warn_ms"]):
-                raise_state(
-                    "warning",
-                    f"最近 {rolling} 分鐘延遲中位數 {rolling_median:.1f} ms "
-                    f"≥ {cfg['latency_warn_ms']} ms")
+                    f"[絕對門檻] 延遲 {rolling_median:.1f} ms ≥ "
+                    f"{cfg['latency_crit_ms']} ms")
 
-        if rolling_jitter is not None:
-            if rolling_jitter >= float(cfg["jitter_crit_ms"]):
-                raise_state(
-                    "critical",
-                    f"最近 {rolling} 分鐘 jitter 中位數 {rolling_jitter:.1f} ms "
-                    f"≥ {cfg['jitter_crit_ms']} ms")
-            elif rolling_jitter >= float(cfg["jitter_warn_ms"]):
-                raise_state(
-                    "warning",
-                    f"最近 {rolling} 分鐘 jitter 中位數 {rolling_jitter:.1f} ms "
-                    f"≥ {cfg['jitter_warn_ms']} ms")
-
+        # 軌道 B：每台設備自己的同時間觀測 baseline（P95）。
         if baseline and rolling_median is not None:
             warn_threshold = max(
                 baseline["p95_ms"] * float(cfg["baseline_warn_ratio"]),
@@ -690,17 +749,17 @@ class Storage:
             if rolling_median > crit_threshold and crit_hits >= needed:
                 raise_state(
                     "critical",
-                    f"延遲 {rolling_median:.1f} ms，嚴重高於同時間 baseline "
-                    f"P95 {baseline['p95_ms']:.1f} ms")
+                    f"[觀測Baseline] 延遲 {rolling_median:.1f} ms，嚴重高於"
+                    f"同時間 baseline P95 {baseline['p95_ms']:.1f} ms")
             elif rolling_median > warn_threshold and warn_hits >= needed:
                 raise_state(
                     "warning",
-                    f"延遲 {rolling_median:.1f} ms，高於同時間 baseline "
-                    f"P95 {baseline['p95_ms']:.1f} ms")
+                    f"[觀測Baseline] 延遲 {rolling_median:.1f} ms，高於"
+                    f"同時間 baseline P95 {baseline['p95_ms']:.1f} ms")
 
-        if state == "up":
-            reasons.append("效能在門檻與 baseline 正常範圍內")
-        return state, "；".join(reasons), baseline
+        if state == "up" and not notes:
+            reasons.append("NTT路徑參考與觀測 baseline 均在正常範圍內")
+        return state, "；".join(reasons + notes), baseline
 
     def _increment_availability_locked(self, sample, state):
         ts = sample["ts"]
@@ -1370,6 +1429,13 @@ class Storage:
                 item["state_duration_minutes"] = (
                     max(0, int((now - item["state_since_ts"]) / 60))
                     if item.get("state_since_ts") else None)
+                sla_path = self._sla_path_locked(item)
+                item["sla_path"] = sla_path
+                item["sla_reference_ms"] = (
+                    sla_path["reference_ms"] if sla_path else None)
+                item["sla_ratio"] = (
+                    item["median_ms"] / sla_path["reference_ms"]
+                    if sla_path and item.get("median_ms") is not None else None)
                 item["role_group"] = self._role_group(item)
                 region = self._region_group(item)
                 item["region_group"] = "Cloud" if region == "CLOUD" else region
@@ -1508,8 +1574,37 @@ class Storage:
             event["duration_minutes"] = max(
                 0, int(((event["end_ts"] or bounds["end_ts"]) -
                         event["start_ts"]) / 60))
+        latest = next((t for t in self.latest_status()
+                       if t["id"] == target_id), {})
+        sla_path = latest.get("sla_path")
+        current_ms = latest.get("median_ms")
+        tracks = {
+            "current_ms": current_ms,
+            "ntt_path": sla_path,
+            "ntt_ratio": (current_ms / sla_path["reference_ms"]
+                          if sla_path and current_ms is not None else None),
+            "baseline": baseline,
+            "baseline_ratio": (current_ms / baseline["p95_ms"]
+                               if baseline and baseline["p95_ms"] and
+                               current_ms is not None else None),
+            "baseline_warn_ms": (
+                max(baseline["p95_ms"] * float(
+                    self.performance_cfg["baseline_warn_ratio"]),
+                    baseline["median_ms"] + float(
+                    self.performance_cfg["baseline_warn_delta_ms"]))
+                if baseline else None),
+            "baseline_crit_ms": (
+                max(baseline["p95_ms"] * float(
+                    self.performance_cfg["baseline_crit_ratio"]),
+                    baseline["median_ms"] + float(
+                    self.performance_cfg["baseline_crit_delta_ms"]))
+                if baseline else None),
+            "state": latest.get("state"),
+            "state_reason": latest.get("state_reason"),
+        }
         return {
             "target": target, "bounds": bounds, "availability": metrics,
+            "tracks": tracks,
             "previous_availability": previous_metrics, "stats": stats,
             "baseline": baseline, "events": events,
             "performance_config": self.performance_cfg,
