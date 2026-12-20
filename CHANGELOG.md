@@ -22,7 +22,9 @@
 
 | v1.8 | 2026-12-20 22:55 | `1ef89c1` | Availability／Performance：首頁 KPI 與依設備類型／區域堆疊條（點選篩選）、Daily／Weekly／Monthly／Yearly Rolling 與 Calendar 可用率、Site 服務可用率、Downtime／incident、設備 Performance 頁（latency／loss／jitter、baseline、事件原因、異常時段圖）、NTT-GIN SLA Reference（calendar month）；後台新增 NetBox 同步間隔／開關／Role／立即同步與量測、門檻、SLA、保留設定（覆寫存 DB、下一輪生效，token/base_url/帳密仍只留 config.json）；舊 DB 自動遷移與 Availability 回填 |
 
-| v1.8.1 | 2026-12-20 23:02 | 待推 | NTT-GIN IP Transit 多軌延遲判定：同區／跨區路徑參考（APAC/CHINA 95ms、EMEA 285ms、AMER 130ms）加端到端 headroom（Warning max(cap×1.10,cap+20ms)、Critical max(cap×1.25,cap+50ms)，台北→歐洲約 314/356ms），與每台設備 28 天同時間觀測 baseline P95 及絕對故障門檻並行比較；原因標明觸發軌道，設備頁顯示多軌倍率，後台可調來源區域與倍數/增量 |
+| v1.8.1 | 2026-12-20 23:02 | `ba59f47` | NTT-GIN IP Transit 多軌延遲判定：同區／跨區路徑參考（APAC/CHINA 95ms、EMEA 285ms、AMER 130ms）加端到端 headroom（Warning max(cap×1.10,cap+20ms)、Critical max(cap×1.25,cap+50ms)，台北→歐洲約 314/356ms），與每台設備 28 天同時間觀測 baseline P95 及絕對故障門檻並行比較；原因標明觸發軌道，設備頁顯示多軌倍率，後台可調來源區域與倍數/增量 |
+
+| v1.8.2 | 2026-12-20 23:07 | 待推 | 介面語言切換：總覽／設備／後台每頁右上角可切換繁體中文、English、日本語、한국어（個人偏好存在瀏覽器）；後台可設定新瀏覽器預設顯示語言；標題、功能選項、後台欄位與主要動態文字同步翻譯，設備/Site/Location/NetBox 原始資料保留原文 |
 
 ## 備註
 

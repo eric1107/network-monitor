@@ -20,6 +20,7 @@ SETTING_DEFS = {
     "measure.ping_interval_seconds": ("float", 0.05, 2.0, 0.2),
     "measure.ping_timeout_seconds": ("float", 0.2, 10.0, 2.0),
     "measure.tcp_timeout_seconds": ("float", 0.2, 30.0, 3.0),
+    "dashboard.language": ("enum", ("zh-TW", "en", "ja", "ko"), None, "zh-TW"),
     "dashboard.device_web_scheme": ("enum", ("http", "https"), None, "https"),
     "performance.rolling_minutes": ("int", 1, 60, 5),
     "performance.down_confirm_rounds": ("int", 1, 10, 2),
