@@ -25,6 +25,21 @@ def _clean_ip(value):
     return str(value).split("/")[0].strip()
 
 
+def _rack_disp(name, position, face):
+    """Rack 顯示字串：TWNTCCB004 (U19 / Front)；無 Rack 回 ''。"""
+    if not name:
+        return ""
+    if position in (None, ""):
+        return name
+    try:
+        pos = float(position)
+        pos = int(pos) if pos.is_integer() else pos
+    except (TypeError, ValueError):
+        pos = position
+    face = face.get("label", "") if isinstance(face, dict) else (face or "")
+    return f"{name} (U{pos}" + (f" / {face})" if face else ")")
+
+
 def _region_tag(tags):
     for tag in tags or []:
         name = tag.get("name", "") if isinstance(tag, dict) else str(tag)
@@ -118,8 +133,22 @@ def fetch_netbox_targets(cfg, roles=None):
                 "location": loc.get("name", ""),
                 "location_path": path_of(loc.get("id"), locations)
                                  or loc.get("name", ""),
-                "rack": (dev.get("rack") or {}).get("name", ""),
-                "device_model": (dev.get("device_type") or {}).get("model", ""),
+                "rack": _rack_disp((dev.get("rack") or {}).get("name", ""),
+                                   dev.get("position"), dev.get("face")),
+                "manufacturer": ((dev.get("device_type") or {})
+                                 .get("manufacturer") or {}).get("name", ""),
+                "serial": dev.get("serial", "") or "",
+                "asset_tag": dev.get("asset_tag", "") or "",
+                "tags": ", ".join(t.get("name", "") for t in dev.get("tags") or []),
+                "netbox_status": (dev.get("status") or {}).get("label", "")
+                                 if isinstance(dev.get("status"), dict)
+                                 else dev.get("status", ""),
+                "netbox_updated": dev.get("last_updated", "") or "",
+                "comments": dev.get("comments", "") or "",
+                "primary_ip6": _clean_ip((dev.get("primary_ip6") or {})
+                                         .get("address", "")),
+                "device_model": (dev.get("device_type") or {}).get("model", "")
+                                or (dev.get("device_type") or {}).get("name", ""),
                 "platform": (dev.get("platform") or {}).get("name", ""),
                 "role": role.get("name", "") if isinstance(role, dict) else str(role),
                 "source_id": str(dev.get("id", "")),
@@ -258,7 +287,16 @@ def parse_netbox_csv(text, roles=None):
             "site_group": get(row, "Site Group"),
             "location": get(row, "Location"),
             "location_path": get(row, "Location"),
-            "rack": get(row, "Rack"),
+            "rack": _rack_disp(get(row, "Rack"), get(row, "Position"),
+                               get(row, "Rack face")),
+            "manufacturer": get(row, "Manufacturer"),
+            "serial": get(row, "Serial number"),
+            "asset_tag": get(row, "Asset tag"),
+            "tags": get(row, "Tags"),
+            "netbox_status": status,
+            "netbox_updated": get(row, "Last updated"),
+            "comments": get(row, "Comments"),
+            "primary_ip6": _clean_ip(get(row, "IPv6 Address", "Primary IPv6")),
             "device_model": get(row, "Type", "Device Type"),
             "platform": get(row, "Platform"),
             "role": role,

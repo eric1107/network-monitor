@@ -24,6 +24,15 @@ CREATE TABLE IF NOT EXISTS targets (
     location TEXT DEFAULT '',       -- NetBox Location 名稱（機房名，如 NTC.MER.02F）
     location_path TEXT DEFAULT '',  -- Location 完整路徑（父 / 子），溫控整合的房間 key
     rack TEXT DEFAULT '',
+    role TEXT DEFAULT '',
+    manufacturer TEXT DEFAULT '',
+    serial TEXT DEFAULT '',
+    asset_tag TEXT DEFAULT '',
+    tags TEXT DEFAULT '',
+    netbox_status TEXT DEFAULT '',
+    netbox_updated TEXT DEFAULT '',
+    comments TEXT DEFAULT '',
+    primary_ip6 TEXT DEFAULT '',
     device_model TEXT DEFAULT '',
     platform TEXT DEFAULT '',
     source TEXT NOT NULL DEFAULT 'manual',   -- netbox / csv / manual
@@ -86,7 +95,9 @@ class Storage:
         self._conn.executescript(SCHEMA)
         # 舊資料庫補新欄位（v1.6 Site/Location 階層）
         cols = {r[1] for r in self._conn.execute("PRAGMA table_info(targets)")}
-        for col in ("region_path", "site_group", "location", "location_path", "rack"):
+        for col in ("region_path", "site_group", "location", "location_path", "rack",
+                    "role", "manufacturer", "serial", "asset_tag", "tags",
+                    "netbox_status", "netbox_updated", "comments", "primary_ip6"):
             if col not in cols:
                 self._conn.execute(
                     f"ALTER TABLE targets ADD COLUMN {col} TEXT DEFAULT ''")
@@ -113,7 +124,11 @@ class Storage:
                     t.get("group_region", ""), t.get("group_site", ""),
                     t.get("region_path", ""), t.get("site_group", ""),
                     t.get("location", ""), t.get("location_path", ""),
-                    t.get("rack", ""),
+                    t.get("rack", ""), t.get("role", ""),
+                    t.get("manufacturer", ""), t.get("serial", ""),
+                    t.get("asset_tag", ""), t.get("tags", ""),
+                    t.get("netbox_status", ""), t.get("netbox_updated", ""),
+                    t.get("comments", ""), t.get("primary_ip6", ""),
                     t.get("device_model", ""), t.get("platform", ""),
                 )
                 if row:
@@ -121,6 +136,8 @@ class Storage:
                         """UPDATE targets SET name=?, ip=?, group_region_tag=?,
                            group_region=?, group_site=?, region_path=?,
                            site_group=?, location=?, location_path=?, rack=?,
+                           role=?, manufacturer=?, serial=?, asset_tag=?, tags=?,
+                           netbox_status=?, netbox_updated=?, comments=?, primary_ip6=?,
                            device_model=?, platform=?,
                            enabled=1, updated_at=? WHERE id=?""",
                         values + (now, row["id"]),
@@ -129,9 +146,11 @@ class Storage:
                     self._conn.execute(
                         """INSERT INTO targets (name, ip, group_region_tag, group_region,
                            group_site, region_path, site_group, location,
-                           location_path, rack, device_model, platform, source,
+                           location_path, rack, role, manufacturer, serial,
+                           asset_tag, tags, netbox_status, netbox_updated, comments, primary_ip6,
+                           device_model, platform, source,
                            source_id, enabled, created_at, updated_at)
-                           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)""",
+                           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)""",
                         values + (source, key[0], now, now),
                     )
             # 同 source 但這次清單沒有的 → 停用
@@ -173,7 +192,11 @@ class Storage:
                 t.get("group_region", ""), t.get("group_site", ""),
                 t.get("region_path", ""), t.get("site_group", ""),
                 t.get("location", ""), t.get("location_path", ""),
-                t.get("rack", ""),
+                t.get("rack", ""), t.get("role", ""),
+                t.get("manufacturer", ""), t.get("serial", ""),
+                t.get("asset_tag", ""), t.get("tags", ""),
+                t.get("netbox_status", ""), t.get("netbox_updated", ""),
+                t.get("comments", ""), t.get("primary_ip6", ""),
                 t.get("device_model", ""), t.get("platform", ""),
             )
             if row:
@@ -181,6 +204,8 @@ class Storage:
                     """UPDATE targets SET name=?, ip=?, group_region_tag=?,
                        group_region=?, group_site=?, region_path=?,
                        site_group=?, location=?, location_path=?, rack=?,
+                       role=?, manufacturer=?, serial=?, asset_tag=?, tags=?,
+                       netbox_status=?, netbox_updated=?, comments=?, primary_ip6=?,
                        device_model=?, platform=?,
                        enabled=1, updated_at=? WHERE id=?""",
                     values + (now, row["id"]),
@@ -190,9 +215,11 @@ class Storage:
                 cur = self._conn.execute(
                     """INSERT INTO targets (name, ip, group_region_tag, group_region,
                        group_site, region_path, site_group, location,
-                       location_path, rack, device_model, platform, source,
+                       location_path, rack, role, manufacturer, serial,
+                       asset_tag, tags, netbox_status, netbox_updated, comments, primary_ip6,
+                       device_model, platform, source,
                        source_id, enabled, created_at, updated_at)
-                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,'manual','',1,?,?)""",
+                       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,'manual','',1,?,?)""",
                     values + (now, now),
                 )
                 tid = cur.lastrowid

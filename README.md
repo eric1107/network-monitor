@@ -64,6 +64,7 @@ EOF
 | 項目 | 說明 |
 |---|---|
 | `dashboard.port` | 預設 8080；`username`/`password` 必改 |
+| `dashboard.device_web_scheme` | 設備 web 連線 icon 用 `https`（預設）或 `http` |
 | `measure.interval_seconds` | 量測頻率，預設 60 秒一輪 |
 | `measure.pings_per_round` | 每輪每台發幾包，預設 5 |
 | `measure.tcp_ports` | TCP connect 測試 port 清單，如 `[443, 22]`；空陣列停用 |
@@ -101,6 +102,19 @@ Location 是每一間機房的名稱，之後與溫控整合時用它對房間�
   紅黃綠燈）→ 設備；無 Location 的設備直接列在 Site 下。
 - 後台管理可依 Location 篩選，新增自訂設備可填 Location。
 - 舊資料庫啟動時自動補欄位；更新後跑一次 `--sync`（或重新匯入 CSV）即補齊既有設備的階層資訊。
+
+## 設備詳細快取與直連 icon（v1.7）
+
+- sync / CSV 匯入時一併把詳細資料存進資料庫（Role、製造商、序號、Asset Tag、Tags、
+  狀態、備註、IPv6、Rack U 位/面、NetBox 最後更新時間）；點 hostname 後的 NetBox icon
+  直接讀本機快取顯示，不再每次即時打 NetBox API，彈窗秒開。資料新鮮度以最近一次
+  sync / 匯入為準；更新 v1.7 後跑一次 `--sync`（或重新匯入 CSV）補齊快取。
+- hostname 後新增兩個直連 icon（所有設備都有）：地球 icon 以瀏覽器開
+  `https://<IP>`（新分頁；設備只支援 http 時在 config 設
+  `dashboard.device_web_scheme` 為 `http`）；終端機 icon 開 `ssh://<IP>`，
+  需跳板機作業系統/瀏覽器已註冊 ssh 處理程式（如 PuTTY / Windows Terminal），
+  未註冊時點了沒反應屬正常，改手動 `ssh <IP>`。
+- 後台新增自訂設備時填的 Location 現在會正確存入（v1.6 表單有欄位但未寫入）。
 
 ## 後續規劃（規格定版）
 

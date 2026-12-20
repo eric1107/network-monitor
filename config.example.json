@@ -4,11 +4,17 @@
     "bind": "0.0.0.0",
     "password": "請改成你的密碼",
     "port": 8080,
-    "username": "admin"
+    "username": "admin",
+    "device_web_scheme": "https",
+    "_comment_device_web_scheme": "設備 web 連線 icon 用 https 或 http"
   },
   "import": {
     "_comment": "CSV 匯入與 NetBox 同步要納入的 Role 名稱；空陣列 = 不篩 Role（全部納入，慎用）。",
-    "roles": ["SD-WAN Router", "Core Router", "Collapsed Core Router"]
+    "roles": [
+      "SD-WAN Router",
+      "Core Router",
+      "Collapsed Core Router"
+    ]
   },
   "manual_targets": [],
   "measure": {

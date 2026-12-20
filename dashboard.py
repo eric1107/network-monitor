@@ -12,7 +12,6 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
-import sync as sync_mod
 
 INDEX_HTML = """<!DOCTYPE html>
 <html lang="zh-TW"><head><meta charset="utf-8">
@@ -38,6 +37,8 @@ tr:hover{background:#1c1c1c} a{color:#9cf;text-decoration:none}
 canvas.mini{width:180px;height:36px;background:#181818;vertical-align:middle}
 .nb-icon{cursor:pointer;margin-left:6px;vertical-align:-3px}
 .nb-icon:hover{opacity:.75}
+.conn-icon{cursor:pointer;margin-left:5px;vertical-align:-3px}
+.conn-icon:hover{opacity:.75}
 #modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.65);z-index:10}
 #modal-box{background:#1c1c1c;border:1px solid #444;border-radius:8px;max-width:560px;
 margin:8vh auto;padding:18px 22px;max-height:80vh;overflow:auto}
@@ -85,11 +86,20 @@ function drawMini(cv,pts){
 }
 
 // NetBox 設備 icon（router 圖示，內嵌 SVG 離線可用）；點開詳細資料彈窗，不開新頁
-const NB_ICON='<svg class="nb-icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#6af" stroke-width="1.8" title="NetBox 詳細資料"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5v4M12 16.5v4M3.5 12h4M16.5 12h4"/><path d="M9.5 6l2.5-2.5L14.5 6M14.5 18l-2.5 2.5L9.5 18M6 14.5L3.5 12 6 9.5M18 9.5l2.5 2.5L18 14.5"/></svg>';
+const NB_ICON='<svg class="nb-icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#6af" stroke-width="1.8"><title>設備詳細資料（同步快取）</title><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5v4M12 16.5v4M3.5 12h4M16.5 12h4"/><path d="M9.5 6l2.5-2.5L14.5 6M14.5 18l-2.5 2.5L9.5 18M6 14.5L3.5 12 6 9.5M18 9.5l2.5 2.5L18 14.5"/></svg>';
+// 直連設備 icon：web（http/https，scheme 可在 config dashboard.device_web_scheme 設定，預設 https）與 ssh
+const WEB_ICON='<svg class="conn-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#7d7" stroke-width="1.8"><title>以瀏覽器連到設備</title><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9S14.5 18.4 12 21c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3z"/></svg>';
+const SSH_ICON='<svg class="conn-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#fd6" stroke-width="1.8"><title>SSH 連到設備</title><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M12.5 15H17"/></svg>';
+let webScheme='https';
+function connIcons(t){
+  const ip=encodeURIComponent(t.ip);
+  return `<a href="${webScheme}://${ip}" target="_blank" rel="noopener" title="${webScheme}://${esc(t.ip)}">${WEB_ICON}</a>`+
+         `<a href="ssh://${ip}" title="ssh ${esc(t.ip)}">${SSH_ICON}</a>`;
+}
 function esc(v){return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;');}
 async function showDevice(id,name){
   const m=document.getElementById('modal');m.style.display='block';
-  document.getElementById('modal-title').textContent=name+' — NetBox 詳細資料';
+  document.getElementById('modal-title').textContent=name+' — 設備詳細資料（同步快取）';
   const body=document.getElementById('modal-body');body.textContent='載入中…';
   try{
     const r=await fetch('/api/device?id='+id);const d=await r.json();
@@ -98,10 +108,13 @@ async function showDevice(id,name){
       ['製造商',d.manufacturer],['Platform',d.platform],['序號',d.serial],
       ['Asset Tag',d.asset_tag],['Region',d.region],['Site',d.site],
       ['Location',d.location],['Rack',d.rack],['Primary IPv4',d.primary_ip4],
-      ['Primary IPv6',d.primary_ip6],['Tags',(d.tags||[]).join(', ')],
-      ['備註',d.comments],['最後更新',d.last_updated]];
-    body.innerHTML='<table>'+rows.filter(r=>r[1]).map(r=>
-      `<tr><td>${r[0]}</td><td>${esc(r[1])}</td></tr>`).join('')+'</table>';
+      ['Primary IPv6',d.primary_ip6],
+      ['Tags',Array.isArray(d.tags)?d.tags.join(', '):d.tags],
+      ['備註',d.comments],['NetBox 最後更新',d.last_updated]];
+    const shown=rows.filter(r=>r[1]);
+    body.innerHTML=shown.length?'<table>'+shown.map(r=>
+      `<tr><td>${r[0]}</td><td>${esc(r[1])}</td></tr>`).join('')+'</table>'
+      :'尚無快取資料，請先跑一次 --sync（或重新匯入 CSV）補齊。';
   }catch(e){body.textContent='查詢失敗：'+e;}
 }
 function closeModal(){document.getElementById('modal').style.display='none';}
@@ -125,6 +138,7 @@ async function load(){
   const [r,rm] = await Promise.all([fetch('/api/status'),fetch('/api/mini')]);
   const d = await r.json(); const mini = await rm.json();
   const th = d.threshold;
+  if(d.web_scheme)webScheme=d.web_scheme;
   let crit=0,warn=0,ok=0,nodata=0;
   d.targets.forEach(t=>{
     if(t.median_ms==null && t.loss_pct==null) nodata++;
@@ -183,7 +197,7 @@ async function load(){
       const locNames=Object.keys(locs).sort((a,b)=>
         (a==='')-(b==='')||a.localeCompare(b));
       const devRow=(t,locKey)=>`<tr class="device-row${locKey?' in-loc':''}" data-sitekey="${key}"${locKey?` data-lockey="${locKey}"`:''} style="display:${isOpen&&(!locKey||expanded.has(locKey))?'':'none'}">
-          <td><span class="dot ${t.loss_pct==null?'gray':(reachable(t)?'green':'red')}"></span><a href="/target?id=${t.id}">${esc(t.name)}</a>${t.source==='netbox'?`<span onclick="showDevice(${t.id},'${t.name.replace(/'/g,"\\'")}')">${NB_ICON}</span>`:''}</td>
+          <td><span class="dot ${t.loss_pct==null?'gray':(reachable(t)?'green':'red')}"></span><a href="/target?id=${t.id}">${esc(t.name)}</a>${connIcons(t)}${(t.source==='netbox'||t.source==='csv')?`<span onclick="showDevice(${t.id},'${t.name.replace(/'/g,"\\'")}')">${NB_ICON}</span>`:''}</td>
           <td>${t.ip}</td>
           <td class="${cls(t.median_ms,th.latency_warn_ms,th.latency_crit_ms)}">${fmt(t.median_ms,' ms')}</td>
           <td>${fmt(t.min_ms,'')}–${fmt(t.max_ms,' ms')}</td>
@@ -456,6 +470,7 @@ def make_handler(storage, cfg):
             elif parsed.path == "/admin":
                 self._send(200, ADMIN_HTML)
             elif parsed.path == "/api/device":
+                # v1.7：直接讀 sync/CSV 匯入時存進 DB 的快取，不再即時打 NetBox API
                 qs = parse_qs(parsed.query)
                 try:
                     tid = int(qs["id"][0])
@@ -464,17 +479,35 @@ def make_handler(storage, cfg):
                     return
                 target = next((t for t in storage.list_targets(enabled_only=False)
                                if t["id"] == tid), None)
-                if not target or target["source"] != "netbox" or not target["source_id"]:
-                    self._send(200, json.dumps({"error": "非 NetBox 同步設備"}),
+                if not target:
+                    self._send(200, json.dumps({"error": "找不到設備"}),
                                "application/json; charset=utf-8")
                     return
-                try:
-                    detail = sync_mod.fetch_netbox_device(
-                        cfg["netbox"], target["source_id"])
-                    body = json.dumps(detail, ensure_ascii=False)
-                except Exception as e:
-                    body = json.dumps({"error": str(e)}, ensure_ascii=False)
-                self._send(200, body, "application/json; charset=utf-8")
+                site_disp = target.get("group_site", "")
+                if target.get("site_group") and target["site_group"] != site_disp:
+                    site_disp = f"{target['site_group']} / {site_disp}"
+                detail = {
+                    "name": target.get("name", ""),
+                    "status": target.get("netbox_status", ""),
+                    "role": target.get("role", ""),
+                    "device_type": target.get("device_model", ""),
+                    "manufacturer": target.get("manufacturer", ""),
+                    "platform": target.get("platform", ""),
+                    "serial": target.get("serial", ""),
+                    "asset_tag": target.get("asset_tag", ""),
+                    "site": site_disp,
+                    "region": target.get("region_path", ""),
+                    "location": target.get("location_path", "")
+                                or target.get("location", ""),
+                    "rack": target.get("rack", ""),
+                    "primary_ip4": target.get("ip", ""),
+                    "primary_ip6": target.get("primary_ip6", ""),
+                    "tags": target.get("tags", ""),
+                    "comments": target.get("comments", ""),
+                    "last_updated": target.get("netbox_updated", ""),
+                }
+                self._send(200, json.dumps(detail, ensure_ascii=False),
+                           "application/json; charset=utf-8")
             elif parsed.path == "/api/admin/targets":
                 body = json.dumps(storage.list_targets(enabled_only=False),
                                   ensure_ascii=False)
@@ -483,6 +516,8 @@ def make_handler(storage, cfg):
                 body = json.dumps({
                     "targets": storage.latest_status(),
                     "threshold": cfg["threshold"],
+                    "web_scheme": cfg["dashboard"].get(
+                        "device_web_scheme", "https"),
                 }, ensure_ascii=False)
                 self._send(200, body, "application/json; charset=utf-8")
             elif parsed.path == "/api/series":
@@ -537,6 +572,9 @@ def make_handler(storage, cfg):
                     "name": name, "ip": ip,
                     "group_region_tag": str(data.get("group_region_tag", "")).strip(),
                     "group_site": str(data.get("group_site", "")).strip(),
+                    "location": str(data.get("location", "")).strip(),
+                    "location_path": str(data.get("location_path", "")).strip()
+                                     or str(data.get("location", "")).strip(),
                     "device_model": str(data.get("device_model", "")).strip(),
                 })
                 self._send(200, json.dumps({"ok": True, "id": tid}),

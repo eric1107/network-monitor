@@ -18,6 +18,8 @@
 
 | v1.6 | 2026-12-18 19:52 | `2c70fa8` | Site/Location 階層整合（為未來溫控整合準備，Location=機房名）：sync 多抓 regions/sites/locations 組完整路徑存入 DB（Region 路徑、Site Group、Location 名稱與完整路徑、Rack），CSV 匯入同步支援；總覽改 Catalog → Site → Location（機房列，紅黃綠燈）→ 設備三層樹狀；後台加 Region/Location/Rack 欄位、Location 篩選與新增表單欄位；舊 DB 自動補欄位，更新後跑一次 --sync 補齊 |
 
+| v1.7 | 2026-12-19 早上 | 待推 | 設備詳細資料改讀同步快取：sync/CSV 匯入一併存 Role、製造商、序號、Asset Tag、Tags、狀態、備註、IPv6、Rack U 位/面與 NetBox 最後更新時間，彈窗不再即時打 NetBox API、秒開（更新後跑一次 --sync 補齊）；hostname 後加 web（https，config `dashboard.device_web_scheme` 可改 http）與 ssh 直連 icon；修正後台新增自訂設備 Location 未寫入 |
+
 ## 備註
 
 - 2026-12-18 19:24 先單獨推了 v1.5（commit `6afc30d`），隨後依版次順序補推 v1→v1.5 重建歷史，最新內容以 `26fe2f8`（v1.5）為準。
