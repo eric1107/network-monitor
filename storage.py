@@ -700,23 +700,18 @@ class Storage:
                 if rolling_median > sla_path["crit_ms"] and crit_hits >= needed:
                     raise_state(
                         "critical",
-                        f"[NTT路徑參考] {sla_path['path']} 延遲 "
-                        f"{rolling_median:.1f} ms，超過參考上限 "
-                        f"{sla_path['reference_ms']:.0f} ms 的 Critical 門檻 "
-                        f"{sla_path['crit_ms']:.0f} ms")
+                        f"[路徑門檻] 延遲 {rolling_median:.1f} ms，"
+                        f"超過 Critical 門檻 {sla_path['crit_ms']:.0f} ms")
                 elif rolling_median > sla_path["warn_ms"] and warn_hits >= needed and (
                         not baseline or rolling_median > baseline["p95_ms"]):
                     raise_state(
                         "warning",
-                        f"[NTT路徑參考] {sla_path['path']} 延遲 "
-                        f"{rolling_median:.1f} ms，超過參考上限 "
-                        f"{sla_path['reference_ms']:.0f} ms 的 Warning 門檻 "
-                        f"{sla_path['warn_ms']:.0f} ms")
+                        f"[路徑門檻] 延遲 {rolling_median:.1f} ms，"
+                        f"超過 Warning 門檻 {sla_path['warn_ms']:.0f} ms")
                 elif rolling_median > sla_path["reference_ms"]:
                     notes.append(
-                        f"[NTT路徑參考] 延遲 {rolling_median:.1f} ms 高於 "
-                        f"{sla_path['path']} 參考上限 "
-                        f"{sla_path['reference_ms']:.0f} ms，但未達營運告警門檻")
+                        f"[路徑門檻] 延遲 {rolling_median:.1f} ms "
+                        "偏高，但未達營運告警門檻")
             else:
                 # 無路徑對照（Cloud/Others）才退回全域延遲門檻。
                 if rolling_median >= float(cfg["latency_crit_ms"]):
@@ -758,7 +753,7 @@ class Storage:
                     f"同時間 baseline P95 {baseline['p95_ms']:.1f} ms")
 
         if state == "up" and not notes:
-            reasons.append("NTT路徑參考與觀測 baseline 均在正常範圍內")
+            reasons.append("路徑門檻與觀測 baseline 均在正常範圍內")
         return state, "；".join(reasons + notes), baseline
 
     def _increment_availability_locked(self, sample, state):
@@ -1508,8 +1503,57 @@ class Storage:
                 hints.append({
                     "scope": "site", "name": site,
                     "message": f"{site} 全部設備 Down，疑似 Site WAN、電力或上行問題。"})
+        def trigger_kinds(target):
+            reason = target.get("state_reason") or ""
+            kinds = []
+            if "觀測Baseline" in reason:
+                kinds.append("baseline")
+            if "路徑門檻" in reason or "NTT路徑參考" in reason:
+                kinds.append("path")
+            if "掉包" in reason or "jitter" in reason.lower():
+                kinds.append("loss_jitter")
+            if target["state"] == "down":
+                kinds.append("down")
+            if target["state"] == "nodata":
+                kinds.append("nodata")
+            return kinds
+        risk = {kind: 0 for kind in
+                ("baseline", "path", "loss_jitter", "down", "nodata")}
+        for target in targets:
+            for kind in trigger_kinds(target):
+                risk[kind] += 1
+        attention = []
+        order = {"down": 0, "critical": 1, "warning": 2, "nodata": 3}
+        abnormal_targets = [t for t in targets if t["state"] in order]
+        abnormal_targets.sort(key=lambda t: (
+            order[t["state"]], -(t.get("state_duration_sec") or 0)))
+        with self._lock:
+            for target in abnormal_targets[:20]:
+                baseline = self._baseline_locked(
+                    target["id"], int(time.time()))
+                attention.append({
+                    "id": target["id"], "name": target["name"],
+                    "site": target.get("group_site"),
+                    "location": target.get("location"),
+                    "region": target.get("region_group"),
+                    "state": target["state"],
+                    "median_ms": target.get("median_ms"),
+                    "loss_pct": target.get("loss_pct"),
+                    "jitter_ms": target.get("jitter_ms"),
+                    "baseline_p95_ms": (
+                        baseline["p95_ms"] if baseline else None),
+                    "baseline_ratio": (
+                        target["median_ms"] / baseline["p95_ms"]
+                        if baseline and baseline["p95_ms"] and
+                        target.get("median_ms") is not None else None),
+                    "triggers": trigger_kinds(target),
+                    "reason": (target.get("state_reason") or "").replace(
+                        "[NTT路徑參考]", "[路徑門檻]"),
+                    "duration_sec": target.get("state_duration_sec"),
+                })
         return {
             "bounds": bounds, "generated_at": int(time.time()),
+            "performance_risk": risk, "attention": attention,
             "total_devices": len(targets), "current": current,
             "availability": total, "by_role": by_role, "by_region": by_region,
             "hints": hints[:12], "targets": targets,
