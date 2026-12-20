@@ -26,7 +26,7 @@
 
 | v1.8.2 | 2026-12-20 23:07 | `72bbf8d` | 介面語言切換：總覽／設備／後台每頁右上角可切換繁體中文、English、日本語、한국어（個人偏好存在瀏覽器）；後台可設定新瀏覽器預設顯示語言；標題、功能選項、後台欄位與主要動態文字同步翻譯，設備/Site/Location/NetBox 原始資料保留原文 |
 
-| v1.8.3 | 2026-12-20 23:59 | 待推 | Dashboard 版面：新增 Performance 風險來源面板（Baseline／路徑延遲／Loss-Jitter／Down／No data）與需要關注清單（異常置頂、目前延遲、Baseline P95 倍率、觸發來源、持續時間）；移除 Dashboard 上 NTT-GIN SLA 比較分頁與顯示 |
+| v1.8.3 | 2026-12-20 23:59 | `8869de2` | Dashboard 版面：新增 Performance 風險來源面板（Baseline／路徑延遲／Loss-Jitter／Down／No data）與需要關注清單（異常置頂、目前延遲、Baseline P95 倍率、觸發來源、持續時間）；移除 Dashboard 上 NTT-GIN SLA 比較分頁與顯示 |
 
 ## 備註
 
