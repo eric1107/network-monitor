@@ -1,4 +1,4 @@
-# DC–Branch 網路效能監控工具（Linux 版 v1）
+# DC–Branch 網路效能監控工具（Linux 版 v1.8）
 
 SmokePing 風格的 DC 到各 Branch SD-WAN 設備效能監控：每分鐘 ICMP ping 一輪，
 長期趨勢圖（中位數＋min/max 分布帶＋掉包著色），Dashboard 一眼看出異常 Branch。
@@ -8,6 +8,9 @@ SmokePing 風格的 DC 到各 Branch SD-WAN 設備效能監控：每分鐘 ICMP 
 - SQLite 分層彙總：1 分鐘留 14 天、5 分鐘留 90 天、1 小時留 2 年（163 台約 0.8–1.2 GB）
 - Target 來源：NetBox API 同步 / NetBox CSV 匯入 / 設定檔手動清單，來源互不覆蓋
 - Dashboard 綁 8080，HTTP Basic Auth，圖表內嵌繪製、離線可用
+- Availability：Daily／Weekly／Monthly／Yearly 可用率、Downtime、事件與 Site 服務可用率
+- Performance：latency／packet loss／jitter、每台設備 baseline 異常判定與事件原因
+- NTT-GIN SLA Reference：以 calendar month 對照公開 SLA 參考值（非官方判定）
 
 ## 快速開始
 
@@ -69,8 +72,11 @@ EOF
 | `measure.pings_per_round` | 每輪每台發幾包，預設 5 |
 | `measure.tcp_ports` | TCP connect 測試 port 清單，如 `[443, 22]`；空陣列停用 |
 | `storage.retention` | 各層保留天數 |
-| `netbox.enabled` | API 同步開關；`base_url`、`token` 本機填寫，勿外傳 |
-| `threshold` | Dashboard 標黃/標紅門檻（延遲 ms、掉包 %） |
+| `netbox.enabled` / `sync_interval_minutes` | API 同步開關與間隔；可在後台調整，`base_url`、`token` 只留 config.json |
+| `import.roles` | NetBox 同步 Role；可在後台調整 |
+| `performance` | Rolling、loss／latency／jitter 與 baseline 判定門檻；可在後台調整 |
+| `sla` | NTT-GIN SLA Reference profile 與門檻；可在後台調整 |
+| `threshold` | 舊版相容欄位；latency 門檻由 `performance` 接手 |
 | `manual_targets` | 手動 target 清單（預設空，格式見 `_manual_targets_example`），同步不會覆蓋 |
 
 ## 檔案說明
@@ -81,7 +87,9 @@ EOF
 | `engine.py` | 量測引擎：ICMP ping + TCP connect，平行處理 |
 | `storage.py` | SQLite 儲存與分層彙總 |
 | `sync.py` | NetBox API / CSV / 手動 target 匯入 |
-| `dashboard.py` | 網頁總覽與趨勢圖（Basic Auth） |
+| `dashboard.py` | Availability／Performance／SLA Reference／後台設定（Basic Auth） |
+| `settings.py` | 後台非敏感設定白名單、驗證與覆寫優先序 |
+| `Availability-Performance規格-v1.8.md` | v1.8 規格與 NTT-GIN SLA 對照說明 |
 | `config.example.json` | 設定範例 |
 
 ## 備份
@@ -121,3 +129,29 @@ Location 是每一間機房的名稱，之後與溫控整合時用它對房間�
 - M2：WeatherMap 世界地圖首頁（DC 扇出連線依延遲/掉包著色）
 - M3：全量 163 台試跑 1–2 週，校準頻率與 Threshold
 - M4：SNMP ACL 核准後開啟 WAN utilization（欄位已預留 `throughput_mode`）
+
+
+## Availability／Performance 與後台設定（v1.8）
+
+- 首頁上方為目前 Up／Warning／Critical／Down／No data 與所選期間 Availability；
+  左側依設備類型、右側依全球區域顯示 100% 堆疊條，點色段或 KPI 可篩選下方
+  Site → Location（機房）→ 設備清單。
+- Daily／Weekly／Monthly／Yearly 可切換 Rolling（最近期間）或 Calendar
+  （本日／本週／本月／本年）。Availability 報表可依設備類型、區域、Site、
+  Location 或設備分組。
+- 點設備進入 Performance 頁：latency／loss／jitter 摘要、baseline、事件原因，
+  以及 3 小時／30 小時／10 天／400 天趨勢圖。異常判定同時看絕對門檻、
+  最近 5 分鐘滾動資料與每台設備同時間 baseline。
+- NTT-GIN SLA Reference 以 calendar month 計算平均 latency、packet loss、
+  average jitter、jitter 超限比例與超過 15 分鐘的 Down 事件。參考公開頁面：
+  https://www.gin.ntt.net/support-center/service-level-agreements-slas/our-global-ip-network/
+  本工具量測 DC 到設備的 ICMP 路徑，不等同 NTT backbone／VLink 官方量測，
+  不能直接作為 SLA breach 判定；實際服務類型、endpoint 與合約條款以合約為準。
+- 後台「⚙ 後台管理與設定」可調整 NetBox 排程同步開關、同步間隔、verify TLS、
+  同步 Role、量測參數、Performance 門檻、SLA Reference 與資料保留，並可立即同步。
+  後台覆寫值存於 `monitor.db`、優先於 `config.json`，下一輪生效、不需重啟；
+  可一鍵清除覆寫回到 `config.json`。NetBox `base_url`、token 與 Dashboard 帳密
+  不顯示在後台、也不存入 DB，仍只放本機 `config.json`。
+- 更新 v1.8：覆蓋程式檔（新增 `settings.py` 與規格檔），保留 `config.json` 與
+  `monitor.db`，重啟即可；舊 DB 會自動補欄位並回填尚在保留期內的 Availability。
+  也可手動執行 `python3 monitor.py --backfill-availability`。

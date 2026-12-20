@@ -1,5 +1,5 @@
 {
-  "_comment": "複製為 config.json 後修改 Dashboard 帳密。NetBox token 與 Dashboard 帳密只存本機，不要外傳。manual_targets 預設為空；要加手動 target 時照 _manual_targets_example 的格式填入 manual_targets。",
+  "_comment": "複製為 config.json 後修改 Dashboard 帳密。NetBox token、base_url 與 Dashboard 帳密只存本機 config.json，不要外傳。同步間隔、Role、量測與門檻可在後台設定，後台覆寫值存 monitor.db 並優先於本檔。",
   "dashboard": {
     "bind": "0.0.0.0",
     "password": "請改成你的密碼",
@@ -33,7 +33,8 @@
     "status": "active",
     "sync_interval_minutes": 360,
     "token": "在這裡填你的 NetBox API token",
-    "verify_tls": true
+    "verify_tls": true,
+    "_comment_admin": "enabled、sync_interval_minutes、verify_tls 與 import.roles 可在後台調整；base_url 與 token 只留 config.json。"
   },
   "storage": {
     "db_path": "monitor.db",
@@ -59,5 +60,36 @@
       "device_model": "",
       "platform": ""
     }
-  ]
+  ],
+  "performance": {
+    "timezone": "Asia/Taipei",
+    "rolling_minutes": 5,
+    "down_confirm_rounds": 2,
+    "loss_warn_pct": 5,
+    "loss_crit_pct": 20,
+    "latency_warn_ms": 300,
+    "latency_crit_ms": 600,
+    "jitter_warn_ms": 30,
+    "jitter_crit_ms": 75,
+    "baseline_days": 28,
+    "baseline_warn_ratio": 1.5,
+    "baseline_warn_delta_ms": 30,
+    "baseline_crit_ratio": 2.0,
+    "baseline_crit_delta_ms": 100
+  },
+  "sla": {
+    "_comment": "NTT-GIN 公開 SLA 參考值；實際服務類型、endpoint 與合約條款以公司合約為準。",
+    "profile": "ntt_gin_backbone_reference",
+    "packet_loss_pct": 0.1,
+    "average_jitter_ms": 0.25,
+    "maximum_jitter_ms": 10,
+    "maximum_jitter_exceed_pct": 0.1,
+    "outage_minutes": 15,
+    "latency_by_region_ms": {
+      "APAC": 95,
+      "CHINA": 95,
+      "EMEA": 285,
+      "AMER": 130
+    }
+  }
 }

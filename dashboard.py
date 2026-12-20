@@ -1,452 +1,675 @@
-"""Dashboard 網頁：總覽（分組+異常置頂）+ 單一 target 趨勢圖。
+"""Dashboard：Availability 總覽、Performance、SLA Reference 與後台設定。
 
-- 標準函式庫 http.server，綁 8080，HTTP Basic Auth。
-- 趨勢圖用內嵌 canvas 繪圖（SmokePing 式：中位數線 + min/max 分布帶 + 掉包著色），
-  不依賴任何外部 CDN，離線可用。
-- WeatherMap 世界地圖為 M2，本版先做總覽與趨勢圖。
+- 標準函式庫 http.server，HTTP Basic Auth，離線可用。
+- 首頁以設備類型／區域 100% 堆疊條呈現目前狀態，點選可篩選。
+- 設備頁顯示 latency／loss／jitter、baseline、事件與 SmokePing 趨勢圖。
+- 後台可調整非敏感營運設定；NetBox token、base_url 與帳密只留在 config.json。
 """
 
 import base64
+from collections import Counter
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
+import settings as settings_mod
+import sync as sync_mod
 
-INDEX_HTML = """<!DOCTYPE html>
+
+INDEX_HTML = r"""<!DOCTYPE html>
 <html lang="zh-TW"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <title>DC–Branch 網路監控</title>
 <style>
-body{font-family:system-ui,sans-serif;margin:20px;background:#111;color:#ddd}
-h1{font-size:20px} h2{font-size:16px;color:#9cf;margin:24px 0 8px}
-table{border-collapse:collapse;width:100%;font-size:13px}
-th,td{border-bottom:1px solid #333;padding:5px 8px;text-align:left}
-tr:hover{background:#1c1c1c} a{color:#9cf;text-decoration:none}
-.ok{color:#7d7}.warn{color:#fd6}.crit{color:#f77}.nodata{color:#888}
-.summary{color:#aaa;font-size:13px}
-.site-row{cursor:pointer;background:#181818;font-weight:600}
-.loc-row{cursor:pointer;background:#141a22;font-weight:600}
-.loc-row td:first-child{padding-left:34px}
-.device-row td:first-child{padding-left:34px}
-.device-row.in-loc td:first-child{padding-left:58px}
-.site-row:hover{background:#202020}
-.device-row td:first-child{padding-left:34px}
-.dot{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:8px;vertical-align:-1px}
-.dot.green{background:#3d3}.dot.yellow{background:#fc3}.dot.red{background:#f44}.dot.gray{background:#666}
-.arrow{display:inline-block;width:14px;color:#888}
-canvas.mini{width:180px;height:36px;background:#181818;vertical-align:middle}
-.nb-icon{cursor:pointer;margin-left:6px;vertical-align:-3px}
-.nb-icon:hover{opacity:.75}
-.conn-icon{cursor:pointer;margin-left:5px;vertical-align:-3px}
-.conn-icon:hover{opacity:.75}
-#modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.65);z-index:10}
-#modal-box{background:#1c1c1c;border:1px solid #444;border-radius:8px;max-width:560px;
-margin:8vh auto;padding:18px 22px;max-height:80vh;overflow:auto}
-#modal-box h3{margin:0 0 10px;color:#9cf}
-#modal-box table{font-size:13px}
-#modal-box td:first-child{color:#999;width:130px}
-#modal-close{float:right;background:#333;color:#ddd;border:1px solid #555;
-border-radius:4px;padding:3px 12px;cursor:pointer}
-</style></head><body>
-<h1>DC–Branch 網路監控 <a href="/admin" style="font-size:13px">⚙ 後台管理</a></h1>
-<div id="modal"><div id="modal-box"><button id="modal-close" onclick="closeModal()">關閉</button><h3 id="modal-title">設備詳細資料</h3><div id="modal-body">載入中…</div></div></div>
-<div class="summary" id="summary">載入中…</div>
-<div id="content"></div>
-<script>
-function cls(v,warn,crit){ if(v==null) return 'nodata'; if(v>=crit) return 'crit'; if(v>=warn) return 'warn'; return 'ok'; }
-function fmt(v,suffix){ return v==null ? '—' : v.toFixed(1)+suffix; }
-// 設備連通判定：有延遲數據=連得到；掉包100%或無數據=連不到
-function reachable(t){ return t.median_ms!=null; }
-// Site 紅綠燈：綠=全連得到、黃=部分連不到、紅=全部連不到、灰=尚無數據
-function siteLight(devices){
-  const withData=devices.filter(t=>t.loss_pct!=null);
-  if(!withData.length) return 'gray';
-  const up=withData.filter(reachable).length;
-  if(up===withData.length) return 'green';
-  if(up===0) return 'red';
-  return 'yellow';
-}
-const expanded=new Set();  // 記住展開的 Site，自動更新時不收合
-// 迷你趨勢圖（最近 3 小時）：中位數線 + 掉包紅底，點圖進大圖頁
-function drawMini(cv,pts){
-  const dpr=devicePixelRatio||1,W=180,H=36;
-  cv.width=W*dpr;cv.height=H*dpr;
-  const ctx=cv.getContext('2d');ctx.scale(dpr,dpr);
-  if(!pts||!pts.length){ctx.fillStyle='#555';ctx.font='10px sans-serif';ctx.fillText('無數據',4,20);return;}
-  const now=Date.now()/1000,t0=now-3*3600;
-  let ymax=10;pts.forEach(p=>{if(p[1]!=null)ymax=Math.max(ymax,p[1]);});
-  ymax*=1.15;
-  const X=ts=>(ts-t0)/(3*3600)*W, Y=v=>H-2-(H-6)*v/ymax;
-  pts.forEach(p=>{ if(p[2]>=20){ctx.fillStyle=p[2]>=50?'rgba(255,60,60,.35)':'rgba(255,210,60,.3)';
-    ctx.fillRect(X(p[0]),0,Math.max(2,W/36),H);} });
-  ctx.beginPath();let started=false;
-  pts.forEach(p=>{ if(p[1]==null){started=false;return;}
-    const x=X(p[0]),y=Y(p[1]); started?ctx.lineTo(x,y):ctx.moveTo(x,y); started=true; });
-  ctx.strokeStyle='#6af';ctx.lineWidth=1.2;ctx.stroke();
-}
-
-// NetBox 設備 icon（router 圖示，內嵌 SVG 離線可用）；點開詳細資料彈窗，不開新頁
-const NB_ICON='<svg class="nb-icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#6af" stroke-width="1.8"><title>設備詳細資料（同步快取）</title><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5v4M12 16.5v4M3.5 12h4M16.5 12h4"/><path d="M9.5 6l2.5-2.5L14.5 6M14.5 18l-2.5 2.5L9.5 18M6 14.5L3.5 12 6 9.5M18 9.5l2.5 2.5L18 14.5"/></svg>';
-// 直連設備 icon：web（http/https，scheme 可在 config dashboard.device_web_scheme 設定，預設 https）與 ssh
-const WEB_ICON='<svg class="conn-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#7d7" stroke-width="1.8"><title>以瀏覽器連到設備</title><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9S14.5 18.4 12 21c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3z"/></svg>';
-const SSH_ICON='<svg class="conn-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#fd6" stroke-width="1.8"><title>SSH 連到設備</title><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M12.5 15H17"/></svg>';
-let webScheme='https';
-function connIcons(t){
-  const ip=encodeURIComponent(t.ip);
-  return `<a href="${webScheme}://${ip}" target="_blank" rel="noopener" title="${webScheme}://${esc(t.ip)}">${WEB_ICON}</a>`+
-         `<a href="ssh://${ip}" title="ssh ${esc(t.ip)}">${SSH_ICON}</a>`;
-}
-function esc(v){return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;');}
-async function showDevice(id,name){
-  const m=document.getElementById('modal');m.style.display='block';
-  document.getElementById('modal-title').textContent=name+' — 設備詳細資料（同步快取）';
-  const body=document.getElementById('modal-body');body.textContent='載入中…';
-  try{
-    const r=await fetch('/api/device?id='+id);const d=await r.json();
-    if(d.error){body.textContent='查詢失敗：'+d.error;return;}
-    const rows=[['狀態',d.status],['Role',d.role],['型號',d.device_type],
-      ['製造商',d.manufacturer],['Platform',d.platform],['序號',d.serial],
-      ['Asset Tag',d.asset_tag],['Region',d.region],['Site',d.site],
-      ['Location',d.location],['Rack',d.rack],['Primary IPv4',d.primary_ip4],
-      ['Primary IPv6',d.primary_ip6],
-      ['Tags',Array.isArray(d.tags)?d.tags.join(', '):d.tags],
-      ['備註',d.comments],['NetBox 最後更新',d.last_updated]];
-    const shown=rows.filter(r=>r[1]);
-    body.innerHTML=shown.length?'<table>'+shown.map(r=>
-      `<tr><td>${r[0]}</td><td>${esc(r[1])}</td></tr>`).join('')+'</table>'
-      :'尚無快取資料，請先跑一次 --sync（或重新匯入 CSV）補齊。';
-  }catch(e){body.textContent='查詢失敗：'+e;}
-}
-function closeModal(){document.getElementById('modal').style.display='none';}
-document.getElementById('modal').addEventListener('click',e=>{
-  if(e.target.id==='modal')closeModal();});
-function toggleSite(key){
-  expanded.has(key)?expanded.delete(key):expanded.add(key);
-  refreshRows();
-}
-function refreshRows(){
-  // Location 列：Site 展開才顯示；設備列：Site 展開且（無 Location 或 Location 展開）
-  document.querySelectorAll('tr[data-sitekey]').forEach(tr=>{
-    const siteOpen=expanded.has(tr.dataset.sitekey);
-    const locKey=tr.dataset.lockey;
-    tr.style.display=(siteOpen&&(!locKey||expanded.has(locKey)))?'':'none';
-  });
-  document.querySelectorAll('span[data-arrow]').forEach(sp=>{
-    sp.textContent=expanded.has(sp.dataset.arrow)?'▾':'▸';});
-}
-async function load(){
-  const [r,rm] = await Promise.all([fetch('/api/status'),fetch('/api/mini')]);
-  const d = await r.json(); const mini = await rm.json();
-  const th = d.threshold;
-  if(d.web_scheme)webScheme=d.web_scheme;
-  let crit=0,warn=0,ok=0,nodata=0;
-  d.targets.forEach(t=>{
-    if(t.median_ms==null && t.loss_pct==null) nodata++;
-    else if((t.median_ms>=th.latency_crit_ms)||(t.loss_pct>=th.loss_crit_pct)) crit++;
-    else if((t.median_ms>=th.latency_warn_ms)||(t.loss_pct>=th.loss_warn_pct)) warn++;
-    else ok++;
-  });
-  // 兩層分組：Region Tag → Site → 設備
-  const regions={};
-  d.targets.forEach(t=>{
-    const g=t.group_region_tag||'未分組';
-    const s=t.group_site||'（未命名 Site）';
-    regions[g]=regions[g]||{};
-    (regions[g][s]=regions[g][s]||[]).push(t);
-  });
-  let siteTotal=0,siteRed=0,siteYellow=0;
-  Object.values(regions).forEach(sites=>Object.values(sites).forEach(devs=>{
-    siteTotal++;
-    const light=siteLight(devs);
-    if(light==='red')siteRed++; else if(light==='yellow')siteYellow++;
-  }));
-  document.getElementById('summary').textContent =
-    `共 ${siteTotal} 個 Site、${d.targets.length} 台設備｜Site 異常 ${siteRed}、部分異常 ${siteYellow}`+
-    `｜設備正常 ${ok}、警告 ${warn}、異常 ${crit}、無數據 ${nodata}｜更新 ${new Date().toLocaleTimeString()}`;
-  const lightOrder={red:0,yellow:1,gray:2,green:3};
-  let html='';
-  for(const g of Object.keys(regions).sort()){
-    const sites=regions[g];
-    const siteNames=Object.keys(sites).sort((a,b)=>{
-      const la=lightOrder[siteLight(sites[a])], lb=lightOrder[siteLight(sites[b])];
-      return la!==lb?la-lb:a.localeCompare(b);});
-    const devCount=siteNames.reduce((n,s)=>n+sites[s].length,0);
-    html+=`<h2>${g}（${siteNames.length} 個 Site、${devCount} 台）</h2><table>
-      <tr><th>Site / 設備</th><th>IP</th><th>延遲中位數</th><th>min–max</th><th>掉包</th><th>最近 3 小時</th><th>型號</th></tr>`;
-    for(const s of siteNames){
-      const devs=[...sites[s]].sort((a,b)=>
-        (reachable(a)===reachable(b))?a.name.localeCompare(b.name):(reachable(a)?1:-1));
-      const light=siteLight(devs);
-      const up=devs.filter(reachable).length;
-      const best=Math.min(...devs.filter(reachable).map(t=>t.median_ms),Infinity);
-      const key=g+'|'+s;
-      const isOpen=expanded.has(key);
-      const regionPath=(devs.find(t=>t.region_path)||{}).region_path||'';
-      const siteGroup=(devs.find(t=>t.site_group)||{}).site_group||'';
-      const siteLabel=(siteGroup&&siteGroup!==s)?siteGroup+' / '+s:s;
-      html+=`<tr class="site-row" onclick="toggleSite('${key.replace(/'/g,"\\'")}')">
-        <td><span class="arrow" data-arrow="${key}">${isOpen?'▾':'▸'}</span><span class="dot ${light}"></span>${esc(siteLabel)}
-          <span style="color:#888;font-weight:400">（${up}/${devs.length} 台連通${regionPath?'｜'+esc(regionPath):''}）</span></td>
-        <td></td>
-        <td class="${cls(isFinite(best)?best:null,th.latency_warn_ms,th.latency_crit_ms)}">${isFinite(best)?best.toFixed(1)+' ms（最佳）':'—'}</td>
-        <td></td><td></td><td></td><td></td></tr>`;
-      // Site 內依 Location（機房）分組；無 Location 的設備直接列在 Site 下
-      const locs={};
-      devs.forEach(t=>{const l=t.location_path||t.location||'';
-        (locs[l]=locs[l]||[]).push(t);});
-      const locNames=Object.keys(locs).sort((a,b)=>
-        (a==='')-(b==='')||a.localeCompare(b));
-      const devRow=(t,locKey)=>`<tr class="device-row${locKey?' in-loc':''}" data-sitekey="${key}"${locKey?` data-lockey="${locKey}"`:''} style="display:${isOpen&&(!locKey||expanded.has(locKey))?'':'none'}">
-          <td><span class="dot ${t.loss_pct==null?'gray':(reachable(t)?'green':'red')}"></span><a href="/target?id=${t.id}">${esc(t.name)}</a>${connIcons(t)}${(t.source==='netbox'||t.source==='csv')?`<span onclick="showDevice(${t.id},'${t.name.replace(/'/g,"\\'")}')">${NB_ICON}</span>`:''}</td>
-          <td>${t.ip}</td>
-          <td class="${cls(t.median_ms,th.latency_warn_ms,th.latency_crit_ms)}">${fmt(t.median_ms,' ms')}</td>
-          <td>${fmt(t.min_ms,'')}–${fmt(t.max_ms,' ms')}</td>
-          <td class="${cls(t.loss_pct,th.loss_warn_pct,th.loss_crit_pct)}">${fmt(t.loss_pct,' %')}</td>
-          <td><a href="/target?id=${t.id}"><canvas class="mini" data-mini="${t.id}"></canvas></a></td>
-          <td>${esc(t.device_model||'')}</td></tr>`;
-      for(const l of locNames){
-        if(!l){ locs[l].forEach(t=>html+=devRow(t,'')); continue; }
-        const ldevs=locs[l], lkey=key+'|'+l, lOpen=expanded.has(lkey);
-        const lUp=ldevs.filter(reachable).length;
-        const lBest=Math.min(...ldevs.filter(reachable).map(t=>t.median_ms),Infinity);
-        html+=`<tr class="loc-row" data-sitekey="${key}" style="display:${isOpen?'':'none'}" onclick="toggleSite('${lkey.replace(/'/g,"\\'")}')">
-          <td><span class="arrow" data-arrow="${lkey}">${lOpen?'▾':'▸'}</span><span class="dot ${siteLight(ldevs)}"></span>${esc(l)}
-            <span style="color:#888;font-weight:400">（${lUp}/${ldevs.length} 台連通）</span></td>
-          <td></td>
-          <td class="${cls(isFinite(lBest)?lBest:null,th.latency_warn_ms,th.latency_crit_ms)}">${isFinite(lBest)?lBest.toFixed(1)+' ms（最佳）':'—'}</td>
-          <td></td><td></td><td></td><td></td></tr>`;
-        ldevs.forEach(t=>html+=devRow(t,lkey));
-      }
-    }
-    html+='</table>';
-  }
-  document.getElementById('content').innerHTML=html;
-  document.querySelectorAll('canvas[data-mini]').forEach(cv=>
-    drawMini(cv,mini[cv.dataset.mini]));
-}
-load(); setInterval(load,60000);
-</script></body></html>"""
-
-TARGET_HTML = """<!DOCTYPE html>
-<html lang="zh-TW"><head><meta charset="utf-8">
-<title>趨勢圖</title>
-<style>
-body{font-family:system-ui,sans-serif;margin:20px;background:#111;color:#ddd}
-a{color:#9cf} canvas{background:#fff;width:100%;border:1px solid #444}
-h3{font-size:15px;color:#9cf;margin:22px 0 4px}
-.stats{color:#aaa;font-size:13px;margin:2px 0 6px}
-</style></head><body>
-<p><a href="/">← 回總覽</a></p>
-<h2 id="title">載入中…</h2>
-<div id="charts"></div>
-<p style="color:#888;font-size:12px">中位數線＋min/max 分布帶；掉包色階：藍 &lt;5%、金 5–20%、橘 20–50%、紅 ≥50%（線段顏色）</p>
-<script>
-const id=new URLSearchParams(location.search).get('id');
-// SmokePing 標準四尺規：3 小時 / 30 小時 / 10 天 / 400 天
-const RANGES=[['最近 3 小時',3*3600],['最近 30 小時',30*3600],
-              ['最近 10 天',10*86400],['最近 400 天',400*86400]];
-const chartsEl=document.getElementById('charts');
-RANGES.forEach(([label],i)=>{
-  const h=document.createElement('h3');h.textContent=label;chartsEl.appendChild(h);
-  const st=document.createElement('div');st.className='stats';st.id='stats'+i;chartsEl.appendChild(st);
-  const c=document.createElement('canvas');c.id='chart'+i;c.height=220;chartsEl.appendChild(c);
-});
-function lossColor(loss){
-  if(loss==null||loss<5)return '#0057b8';
-  if(loss<20)return '#c9a000';
-  if(loss<50)return '#e67300';
-  return '#d00';
-}
-async function load(){
-  for(let i=0;i<RANGES.length;i++){
-    const sec=RANGES[i][1];
-    const r=await fetch(`/api/series?id=${id}&range=${sec}`); const d=await r.json();
-    if(i===0)document.getElementById('title').textContent=
-      `${d.target.name}（${d.target.ip}）${d.target.group_site||''}`;
-    draw(document.getElementById('chart'+i),d.points,sec);
-    const pts=d.points.filter(p=>p.median_ms!=null);
-    const el=document.getElementById('stats'+i);
-    if(pts.length){
-      const med=pts.map(p=>p.median_ms);
-      const avg=med.reduce((a,b)=>a+b,0)/med.length;
-      const mx=Math.max(...pts.map(p=>p.max_ms||p.median_ms));
-      const lossAvg=d.points.reduce((a,p)=>a+(p.loss_pct||0),0)/d.points.length;
-      el.textContent=`平均 ${avg.toFixed(1)} ms｜最大 ${mx.toFixed(1)} ms｜平均掉包 ${lossAvg.toFixed(1)} %｜${d.points.length} 點`;
-    }else el.textContent='此範圍尚無數據';
-  }
-}
-function fmtTick(ts,rangeSec){
-  const d=new Date(ts*1000);
-  const p=n=>String(n).padStart(2,'0');
-  if(rangeSec<=30*3600)return p(d.getHours())+':'+p(d.getMinutes());
-  if(rangeSec<=10*86400)return (d.getMonth()+1)+'/'+d.getDate()+' '+p(d.getHours())+':00';
-  return d.getFullYear()+'/'+(d.getMonth()+1);
-}
-function draw(c,points,rangeSec){
-  const H=220,padL=70,padR=14,padT=12,padB=34;
-  const W=c.clientWidth||900;
-  c.width=W*devicePixelRatio; c.height=H*devicePixelRatio;
-  const ctx=c.getContext('2d'); ctx.scale(devicePixelRatio,devicePixelRatio);
-  ctx.clearRect(0,0,W,H);
-  const now=Date.now()/1000,t1=now,t0=now-rangeSec;
-  ctx.font='13px sans-serif';
-  if(!points.length){ctx.fillStyle='#666';ctx.fillText('此範圍尚無數據',padL,H/2);return;}
-  let ymax=0; points.forEach(p=>{if(p.max_ms)ymax=Math.max(ymax,p.max_ms);});
-  ymax=Math.max(ymax*1.15,10);
-  const X=ts=>padL+(W-padL-padR)*(ts-t0)/rangeSec;
-  const Y=v=>H-padB-(H-padT-padB)*v/ymax;
-  // 格線與 Y 軸（大字）
-  ctx.strokeStyle='#ddd';ctx.fillStyle='#333';
-  for(let i=0;i<=4;i++){const v=ymax*i/4,y=Y(v);
-    ctx.beginPath();ctx.moveTo(padL,y);ctx.lineTo(W-padR,y);ctx.stroke();
-    ctx.textAlign='right';ctx.fillText(v.toFixed(0)+' ms',padL-8,y+4);}
-  // X 軸刻度（大字，約 8 格）
-  ctx.textAlign='center';
-  for(let i=0;i<=8;i++){const ts=t0+rangeSec*i/8,x=X(ts);
-    ctx.strokeStyle='#eee';ctx.beginPath();ctx.moveTo(x,padT);ctx.lineTo(x,H-padB);ctx.stroke();
-    ctx.fillStyle='#333';ctx.fillText(fmtTick(ts,rangeSec),x,H-12);}
-  // min/max 分布帶（煙）
-  ctx.beginPath();let started=false;
-  points.forEach(p=>{if(p.max_ms==null){started=false;return;}
-    const x=X(p.ts),y=Y(p.max_ms);
-    started?ctx.lineTo(x,y):ctx.moveTo(x,y);started=true;});
-  [...points].reverse().forEach(p=>{if(p.min_ms==null)return;ctx.lineTo(X(p.ts),Y(p.min_ms));});
-  ctx.closePath();ctx.fillStyle='rgba(90,140,220,.35)';ctx.fill();
-  // 中位數線（依掉包率著色，逐段畫）
-  ctx.lineWidth=1.8;
-  for(let i=1;i<points.length;i++){
-    const a=points[i-1],b=points[i];
-    if(a.median_ms==null||b.median_ms==null)continue;
-    ctx.beginPath();ctx.moveTo(X(a.ts),Y(a.median_ms));ctx.lineTo(X(b.ts),Y(b.median_ms));
-    ctx.strokeStyle=lossColor(b.loss_pct);ctx.stroke();
-  }
-  // 全掉包點：底部紅標記
-  points.forEach(p=>{if(p.median_ms==null&&p.loss_pct>=50){
-    ctx.fillStyle='#d00';ctx.fillRect(X(p.ts)-1,H-padB-4,2,4);}});
-}
-load(); setInterval(load,60000);
-window.addEventListener('resize',load);
-</script></body></html>"""
-
-
-ADMIN_HTML = """<!DOCTYPE html>
-<html lang="zh-TW"><head><meta charset="utf-8">
-<title>後台管理 — DC–Branch 網路監控</title>
-<style>
-body{font-family:system-ui,sans-serif;margin:20px;background:#111;color:#ddd}
-h1{font-size:20px} h2{font-size:16px;color:#9cf;margin:26px 0 8px}
-table{border-collapse:collapse;width:100%;font-size:13px}
-th,td{border-bottom:1px solid #333;padding:5px 8px;text-align:left}
-tr:hover{background:#1c1c1c} a{color:#9cf;text-decoration:none}
-input,select{background:#1c1c1c;color:#ddd;border:1px solid #444;border-radius:4px;
-padding:5px 8px;margin:0 6px 8px 0}
-button{background:#245;color:#ddd;border:1px solid #468;border-radius:4px;
-padding:5px 14px;cursor:pointer}
-button.danger{background:#522;border-color:#844}
-button.plain{background:#222;border-color:#444}
-.off{color:#777}.src{color:#9cf}
-#msg{color:#7d7;font-size:13px;margin-left:10px}
-</style></head><body>
-<p><a href="/">← 回總覽</a></p>
-<h1>後台管理</h1>
-
-<h2>新增自訂設備</h2>
-<div>
-  <input id="f-name" placeholder="設備名稱（hostname）" size="22">
-  <input id="f-ip" placeholder="IP" size="16">
-  <input id="f-catalog" placeholder="Catalog（分組，如 APAC）" size="20" list="catalogs">
-  <datalist id="catalogs"></datalist>
-  <input id="f-site" placeholder="Site" size="20" list="sites">
-  <datalist id="sites"></datalist>
-  <input id="f-location" placeholder="Location（機房，如 NTC.MER.02F）" size="24" list="locations">
-  <datalist id="locations"></datalist>
-  <input id="f-model" placeholder="型號（可空）" size="16">
-  <button onclick="addTarget()">新增</button><span id="msg"></span>
-  <div style="color:#888;font-size:12px">Catalog / Site / Location 可直接打新的名稱，就會建立新分組；打既有名稱則歸入該組。Location 是機房名稱，之後與溫控整合時用它對房間。</div>
+:root{--bg:#0d1117;--panel:#161b22;--panel2:#1c2330;--line:#30363d;--text:#e6edf3;--muted:#9da7b3;--blue:#58a6ff;--green:#3fb950;--yellow:#d29922;--orange:#f0883e;--red:#f85149;--gray:#6e7681}
+*{box-sizing:border-box}body{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;margin:0;background:var(--bg);color:var(--text)}
+a{color:var(--blue);text-decoration:none}button,input,select{font:inherit}
+.wrap{max-width:1500px;margin:0 auto;padding:18px 22px 36px}
+.top{display:flex;justify-content:space-between;gap:16px;align-items:flex-start;flex-wrap:wrap}
+h1{font-size:24px;margin:0}h2{font-size:17px;margin:0 0 12px}h3{font-size:15px;color:var(--blue)}
+.sub{color:var(--muted);font-size:13px;margin-top:5px}
+.nav{display:flex;gap:8px;flex-wrap:wrap;margin:16px 0}
+.nav button,.seg button,.btn{background:var(--panel2);color:var(--text);border:1px solid var(--line);border-radius:7px;padding:7px 13px;cursor:pointer}
+.nav button.active,.seg button.active{background:#1f4d7a;border-color:#2f6fab}
+.controls{display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin:12px 0}
+.seg{display:flex;gap:5px}.seg button{padding:5px 10px;font-size:13px}
+select,input[type=search],input[type=month]{background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:7px;padding:7px 9px}
+.kpis{display:grid;grid-template-columns:repeat(6,minmax(130px,1fr));gap:12px;margin:14px 0}
+.kpi{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px;cursor:pointer;min-height:96px}
+.kpi:hover{border-color:#4b5563}.kpi .num{font-size:30px;font-weight:700}.kpi .label{color:var(--muted);font-size:13px;margin-top:3px}
+.kpi .small{font-size:12px;color:var(--muted);margin-top:7px}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;margin:14px 0}
+.bar-row{display:grid;grid-template-columns:150px 1fr 170px;gap:10px;align-items:center;margin:11px 0}
+.bar-name{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.stack{display:flex;height:28px;background:#222;border-radius:6px;overflow:hidden;border:1px solid #333}
+.segbar{min-width:0;display:flex;align-items:center;justify-content:center;color:#111;font-size:12px;font-weight:700;cursor:pointer;overflow:hidden}
+.segbar:hover{filter:brightness(1.18)}.up-bg{background:var(--green)}.warning-bg{background:var(--yellow)}.critical-bg{background:var(--orange)}.down-bg{background:var(--red);color:#fff}.nodata-bg{background:var(--gray);color:#fff}
+.bar-meta{font-size:12px;color:var(--muted);text-align:right}
+.legend{display:flex;gap:14px;flex-wrap:wrap;color:var(--muted);font-size:13px;margin:8px 0}
+.dot{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:7px;vertical-align:-1px}
+.dot.up{background:var(--green)}.dot.warning{background:var(--yellow)}.dot.critical{background:var(--orange)}.dot.down{background:var(--red)}.dot.nodata{background:var(--gray)}
+.hint{background:#2b2111;border:1px solid #6b4e16;color:#f2cc60;border-radius:9px;padding:10px 13px;margin:8px 0;font-size:14px}
+.filterbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:14px 0}
+.chip{background:#1f4d7a;border:1px solid #2f6fab;border-radius:999px;padding:5px 11px;font-size:13px}
+.chip button{background:none;border:0;color:white;cursor:pointer;margin-left:5px}
+table{border-collapse:collapse;width:100%;font-size:13px}th,td{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:middle}
+th{color:var(--muted);font-weight:600}tr:hover{background:#1a2029}
+.site-row{cursor:pointer;background:#171d27;font-weight:650}.loc-row{cursor:pointer;background:#141a24;font-weight:600}
+.loc-row td:first-child{padding-left:34px}.device-row td:first-child{padding-left:34px}.device-row.in-loc td:first-child{padding-left:58px}
+.arrow{display:inline-block;width:15px;color:var(--muted)}canvas.mini{width:180px;height:36px;background:#11161d;vertical-align:middle}
+.reason{color:var(--muted);font-size:12px;max-width:360px}.ok{color:var(--green)}.warn{color:var(--yellow)}.crit{color:var(--orange)}.bad{color:var(--red)}.muted{color:var(--muted)}
+.nb-icon,.conn-icon{cursor:pointer;margin-left:5px;vertical-align:-3px}.nb-icon:hover,.conn-icon:hover{opacity:.75}
+#modal{display:none;position:fixed;inset:0;background:rgba(0,0,0,.68);z-index:10}
+#modal-box{background:var(--panel);border:1px solid var(--line);border-radius:10px;max-width:580px;margin:8vh auto;padding:18px 22px;max-height:80vh;overflow:auto}
+#modal-close{float:right}.hidden{display:none!important}
+@media(max-width:1000px){.kpis{grid-template-columns:repeat(3,1fr)}.grid2{grid-template-columns:1fr}.bar-row{grid-template-columns:110px 1fr}.bar-meta{grid-column:2;text-align:left}}
+@media(max-width:620px){.wrap{padding:14px}.kpis{grid-template-columns:repeat(2,1fr)}canvas.mini{width:120px}}
+</style></head><body><div class="wrap">
+<div class="top"><div><h1>DC–Branch 網路監控</h1><div class="sub" id="summary">載入中…</div></div>
+<a class="btn" href="/admin">⚙ 後台管理與設定</a></div>
+<div class="nav">
+<button data-view="overview" class="active" onclick="showView('overview')">Availability 總覽</button>
+<button data-view="report" onclick="showView('report')">Availability 報表</button>
+<button data-view="sla" onclick="showView('sla')">NTT-GIN SLA Reference</button>
 </div>
 
-<h2>監控設備清單 <span id="count" style="color:#888;font-size:13px"></span></h2>
-<input id="filter" placeholder="篩選：名稱 / IP / Site / Location / 來源" size="34" oninput="render()">
-<div id="content">載入中…</div>
+<section id="view-overview">
+<div class="controls"><span class="muted">期間</span><div class="seg" id="periodSeg">
+<button data-period="day" class="active">Daily</button><button data-period="week">Weekly</button>
+<button data-period="month">Monthly</button><button data-period="year">Yearly</button></div>
+<select id="modeSel"><option value="rolling">Rolling（最近期間）</option><option value="calendar">Calendar（本日／本週／本月／本年）</option></select>
+<span class="muted" id="periodText"></span></div>
+<div id="hints"></div><div class="kpis" id="kpis"></div>
+<div class="legend"><span><i class="dot up"></i>Up</span><span><i class="dot warning"></i>Warning</span>
+<span><i class="dot critical"></i>Critical</span><span><i class="dot down"></i>Down</span><span><i class="dot nodata"></i>No data</span>
+<span>堆疊條為目前台數；右側為所選期間 Availability。點色段可篩選。</span></div>
+<div class="grid2">
+<div class="panel"><h2>依設備類型 Availability</h2><div id="roleBars"></div></div>
+<div class="panel"><h2>依全球區域 Availability</h2><div id="regionBars"></div></div>
+</div>
+<div class="filterbar"><strong>設備清單</strong><span id="filterChip"></span>
+<input type="search" id="search" placeholder="搜尋設備 / Site / Location / IP" size="34">
+<span class="muted" id="filterCount"></span></div>
+<div id="content"></div>
+</section>
+
+<section id="view-report" class="hidden">
+<div class="controls"><label>分組 <select id="reportGroup">
+<option value="role">設備類型</option><option value="region">區域</option>
+<option value="site">Site</option><option value="location">Location（機房）</option>
+<option value="target">設備</option></select></label>
+<button class="btn" onclick="loadReport()">更新報表</button>
+<span class="muted">期間與 Rolling／Calendar 沿用上方總覽設定。</span></div>
+<div class="panel"><h2 id="reportTitle">Availability 報表</h2><div id="reportTable">載入中…</div></div>
+</section>
+
+<section id="view-sla" class="hidden">
+<div class="controls"><label>Calendar month <input type="month" id="slaMonth"></label>
+<button class="btn" onclick="loadSla()">查詢</button></div>
+<div class="hint" id="slaDisclaimer">內部 DC 到設備 ICMP 量測對照，非 NTT 官方 SLA 判定。</div>
+<div class="panel"><h2>依區域對照</h2><div id="slaRegions">載入中…</div></div>
+<div class="panel"><h2>超過門檻的 Down 事件</h2><div id="slaOutages"></div></div>
+<div class="panel"><h2>Packet loss／Latency 較差設備</h2><div id="slaDevices"></div></div>
+</section>
+</div>
+
+<div id="modal"><div id="modal-box"><button id="modal-close" class="btn" onclick="closeModal()">關閉</button>
+<h3 id="modal-title">設備詳細資料</h3><div id="modal-body">載入中…</div></div></div>
 
 <script>
-let all=[];
-function esc(v){return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;');}
-async function load(){
-  const r=await fetch('/api/admin/targets');all=await r.json();
-  const cats=[...new Set(all.map(t=>t.group_region_tag).filter(Boolean))];
-  const sites=[...new Set(all.map(t=>t.group_site).filter(Boolean))];
-  const locs=[...new Set(all.map(t=>t.location).filter(Boolean))];
-  document.getElementById('catalogs').innerHTML=cats.map(c=>`<option value="${esc(c)}">`).join('');
-  document.getElementById('sites').innerHTML=sites.map(c=>`<option value="${esc(c)}">`).join('');
-  document.getElementById('locations').innerHTML=locs.map(c=>`<option value="${esc(c)}">`).join('');
-  render();
+const STATES=['up','warning','critical','down','nodata'];
+const STATE_LABEL={up:'Up',warning:'Warning',critical:'Critical',down:'Down',nodata:'No data'};
+let period='day',mode='rolling',overview=null,mini={},filter=null,webScheme='https';
+const expanded=new Set();
+function esc(v){return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');}
+function fmt(v,suffix='',digits=1){return v==null||!isFinite(v)?'—':Number(v).toFixed(digits)+suffix;}
+function pct(v){return v==null?'—':Number(v).toFixed(v>=99.9?3:2)+'%';}
+function stateClass(s){return s==='up'?'ok':s==='warning'?'warn':s==='critical'?'crit':s==='down'?'bad':'muted';}
+function showView(view){
+ document.querySelectorAll('.nav button').forEach(b=>b.classList.toggle('active',b.dataset.view===view));
+ ['overview','report','sla'].forEach(v=>document.getElementById('view-'+v).classList.toggle('hidden',v!==view));
+ if(view==='report')loadReport(); if(view==='sla')loadSla();
 }
-function render(){
-  const q=document.getElementById('filter').value.toLowerCase();
-  const rows=all.filter(t=>!q||[t.name,t.ip,t.group_site,t.location,t.location_path,t.region_path,t.group_region_tag,t.source]
-    .join(' ').toLowerCase().includes(q));
-  document.getElementById('count').textContent=
-    `共 ${all.length} 台（啟用 ${all.filter(t=>t.enabled).length}）`+
-    (q?`，篩選後 ${rows.length} 台`:'');
-  let html='<table><tr><th>名稱</th><th>IP</th><th>Catalog</th><th>Region</th><th>Site</th>'+
-    '<th>Location（機房）</th><th>Rack</th><th>型號</th><th>來源</th><th>狀態</th><th>操作</th></tr>';
-  for(const t of rows){
-    html+=`<tr class="${t.enabled?'':'off'}"><td>${esc(t.name)}</td><td>${esc(t.ip)}</td>`+
-      `<td>${esc(t.group_region_tag)}</td><td>${esc(t.region_path)}</td>`+
-      `<td>${esc((t.site_group&&t.site_group!==t.group_site)?t.site_group+' / '+t.group_site:t.group_site)}</td>`+
-      `<td>${esc(t.location_path||t.location)}</td><td>${esc(t.rack)}</td>`+
-      `<td>${esc(t.device_model)}</td><td class="src">${esc(t.source)}</td>`+
-      `<td>${t.enabled?'啟用':'停用'}</td><td>`+
-      `<button class="plain" onclick="toggle(${t.id},${t.enabled?0:1})">${t.enabled?'停用':'啟用'}</button> `+
-      `<button class="danger" onclick="del(${t.id},'${esc(t.name).replace(/'/g,"\\\\'")}')">刪除</button></td></tr>`;
+document.querySelectorAll('#periodSeg button').forEach(b=>b.onclick=()=>{
+ period=b.dataset.period;document.querySelectorAll('#periodSeg button').forEach(x=>x.classList.toggle('active',x===b));load();
+});
+document.getElementById('modeSel').onchange=e=>{mode=e.target.value;load();};
+document.getElementById('search').oninput=renderTree;
+const NB_ICON='<svg class="nb-icon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="#58a6ff" stroke-width="1.8"><title>設備詳細資料（同步快取）</title><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5v4M12 16.5v4M3.5 12h4M16.5 12h4"/><path d="M9.5 6l2.5-2.5L14.5 6M14.5 18l-2.5 2.5L9.5 18M6 14.5L3.5 12 6 9.5M18 9.5l2.5 2.5L18 14.5"/></svg>';
+const WEB_ICON='<svg class="conn-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#3fb950" stroke-width="1.8"><title>以瀏覽器連到設備</title><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9S14.5 18.4 12 21c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3z"/></svg>';
+const SSH_ICON='<svg class="conn-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#d29922" stroke-width="1.8"><title>SSH 連到設備</title><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M7 9l3 3-3 3M12.5 15H17"/></svg>';
+function connIcons(t){const ip=encodeURIComponent(t.ip);return `<a href="${webScheme}://${ip}" target="_blank" rel="noopener">${WEB_ICON}</a><a href="ssh://${ip}">${SSH_ICON}</a>`;}
+async function showDevice(id,name){
+ const m=document.getElementById('modal');m.style.display='block';
+ document.getElementById('modal-title').textContent=name+' — 設備詳細資料（同步快取）';
+ const body=document.getElementById('modal-body');body.textContent='載入中…';
+ try{const d=await(await fetch('/api/device?id='+id)).json();
+  if(d.error){body.textContent='查詢失敗：'+d.error;return;}
+  const rows=[['狀態',d.status],['Role',d.role],['型號',d.device_type],['製造商',d.manufacturer],['Platform',d.platform],['序號',d.serial],['Asset Tag',d.asset_tag],['Region',d.region],['Site',d.site],['Location',d.location],['Rack',d.rack],['Primary IPv4',d.primary_ip4],['Primary IPv6',d.primary_ip6],['Tags',d.tags],['備註',d.comments],['NetBox 最後更新',d.last_updated]].filter(r=>r[1]);
+  body.innerHTML=rows.length?'<table>'+rows.map(r=>`<tr><td>${r[0]}</td><td>${esc(r[1])}</td></tr>`).join('')+'</table>':'尚無快取資料，請先同步 NetBox 或重新匯入 CSV。';
+ }catch(e){body.textContent='查詢失敗：'+e;}
+}
+function closeModal(){document.getElementById('modal').style.display='none';}
+document.getElementById('modal').addEventListener('click',e=>{if(e.target.id==='modal')closeModal();});
+function setFilter(next){filter=next;renderTree();}
+function clearFilter(){filter=null;renderTree();}
+function drawMini(cv,pts){
+ const dpr=devicePixelRatio||1,W=cv.clientWidth||180,H=36;cv.width=W*dpr;cv.height=H*dpr;
+ const ctx=cv.getContext('2d');ctx.scale(dpr,dpr);
+ if(!pts||!pts.length){ctx.fillStyle='#777';ctx.font='10px sans-serif';ctx.fillText('無數據',4,20);return;}
+ const now=Date.now()/1000,t0=now-3*3600;let ymax=10;pts.forEach(p=>{if(p[1]!=null)ymax=Math.max(ymax,p[1]);});ymax*=1.15;
+ const X=ts=>(ts-t0)/(3*3600)*W,Y=v=>H-2-(H-6)*v/ymax;
+ pts.forEach(p=>{if(p[2]>=5){ctx.fillStyle=p[2]>=20?'rgba(248,81,73,.35)':'rgba(210,153,34,.32)';ctx.fillRect(X(p[0]),0,Math.max(2,W/36),H);}});
+ ctx.beginPath();let started=false;
+ pts.forEach(p=>{if(p[1]==null){started=false;return;}const x=X(p[0]),y=Y(p[1]);started?ctx.lineTo(x,y):ctx.moveTo(x,y);started=true;});
+ ctx.strokeStyle='#58a6ff';ctx.lineWidth=1.2;ctx.stroke();
+}
+function renderBars(el,rows,kind){
+ el.innerHTML=rows.map(row=>{
+  const segments=STATES.map(state=>{
+   const count=row.current[state]||0;if(!count)return '';
+   const width=100*count/row.total;
+   return `<div class="segbar ${state}-bg" style="width:${width}%" title="${esc(row.name)} ${STATE_LABEL[state]} ${count} 台" onclick='setFilter(${JSON.stringify({kind,name:row.name,state})})'>${width>=7?count:''}</div>`;
+  }).join('');
+  return `<div class="bar-row"><div class="bar-name" title="${esc(row.name)}">${esc(row.name)}</div>
+   <div class="stack">${segments}</div>
+   <div class="bar-meta">${pct(row.availability_pct)} Availability<br>${row.total} 台・Down ${row.downtime_minutes||0} 分</div></div>`;
+ }).join('')||'<div class="muted">尚無資料</div>';
+}
+function renderOverview(){
+ const d=overview,cur=d.current,av=d.availability;
+ document.getElementById('summary').textContent=`共 ${d.total_devices} 台設備｜更新 ${new Date(d.generated_at*1000).toLocaleTimeString()}｜60 秒自動更新`;
+ document.getElementById('periodText').textContent=`${d.bounds.label} ${mode==='rolling'?'rolling':'calendar'}：${new Date(d.bounds.start_ts*1000).toLocaleString()} ～ ${new Date(d.bounds.end_ts*1000).toLocaleString()}`;
+ document.getElementById('hints').innerHTML=d.hints.map(h=>`<div class="hint">⚠ ${esc(h.message)}</div>`).join('');
+ const cards=[
+  ['Availability',pct(av.availability_pct),'Healthy '+pct(av.healthy_pct),null],
+  ['Up',cur.up,'目前正常','up'],['Warning',cur.warning,'效能劣化','warning'],
+  ['Critical',cur.critical,'嚴重劣化／待確認','critical'],['Down',cur.down,'確認連不到','down'],
+  ['No data',cur.nodata,'無新鮮量測','nodata']];
+ document.getElementById('kpis').innerHTML=cards.map(c=>`<div class="kpi" ${c[3]?`onclick="setFilter({kind:'state',state:'${c[3]}'})"`:''}>
+  <div class="num ${c[3]?stateClass(c[3]):''}">${c[1]}</div><div class="label">${c[0]}</div><div class="small">${c[2]}</div></div>`).join('');
+ renderBars(document.getElementById('roleBars'),d.by_role,'role');
+ renderBars(document.getElementById('regionBars'),d.by_region,'region');
+ renderTree();
+}
+function matches(t){
+ const q=document.getElementById('search').value.trim().toLowerCase();
+ if(q&&![t.name,t.ip,t.group_site,t.location,t.location_path,t.role,t.region_group].join(' ').toLowerCase().includes(q))return false;
+ if(!filter)return true;
+ if(filter.state&&t.state!==filter.state)return false;
+ if(filter.kind==='role'&&t.role_group!==filter.name)return false;
+ if(filter.kind==='region'&&t.region_group!==filter.name)return false;
+ return true;
+}
+function toggleKey(key){expanded.has(key)?expanded.delete(key):expanded.add(key);refreshRows();}
+function refreshRows(){
+ document.querySelectorAll('tr[data-sitekey]').forEach(tr=>{
+  const siteOpen=expanded.has(tr.dataset.sitekey),locKey=tr.dataset.lockey;
+  tr.style.display=(siteOpen&&(!locKey||expanded.has(locKey)))?'':'none';});
+ document.querySelectorAll('span[data-arrow]').forEach(sp=>sp.textContent=expanded.has(sp.dataset.arrow)?'▾':'▸');
+}
+function groupLight(devices){
+ if(devices.every(t=>t.state==='nodata'))return 'nodata';
+ if(devices.every(t=>t.state==='down'))return 'down';
+ if(devices.some(t=>t.state==='down'||t.state==='critical'))return 'critical';
+ if(devices.some(t=>t.state==='warning'))return 'warning';
+ if(devices.some(t=>t.state==='nodata'))return 'nodata';
+ return 'up';
+}
+function countsText(devices){return STATES.filter(s=>devices.some(t=>t.state===s)).map(s=>`${STATE_LABEL[s]} ${devices.filter(t=>t.state===s).length}`).join('・');}
+function renderTree(){
+ if(!overview)return;
+ const devices=overview.targets.filter(matches);
+ document.getElementById('filterCount').textContent=`顯示 ${devices.length} / ${overview.targets.length} 台`;
+ document.getElementById('filterChip').innerHTML=filter?`<span class="chip">${esc(filter.name||'全部')} ${filter.state?STATE_LABEL[filter.state]:''}<button onclick="clearFilter()">×</button></span>`:'';
+ const regions={};
+ devices.forEach(t=>{const r=t.region_group||'Others',s=t.group_site||'（未命名 Site）';
+  regions[r]=regions[r]||{};(regions[r][s]=regions[r][s]||[]).push(t);});
+ const order={down:0,critical:1,warning:2,nodata:3,up:4};let html='';
+ for(const region of Object.keys(regions).sort()){
+  const sites=regions[region];
+  const siteNames=Object.keys(sites).sort((a,b)=>order[groupLight(sites[a])]-order[groupLight(sites[b])]||a.localeCompare(b));
+  html+=`<div class="panel"><h2>${esc(region)}（${siteNames.length} 個 Site）</h2><table>
+  <tr><th>Site / Location / 設備</th><th>狀態／原因</th><th>延遲</th><th>掉包</th><th>Jitter</th><th>最近 3 小時</th><th>型號</th></tr>`;
+  for(const site of siteNames){
+   const devs=[...sites[site]].sort((a,b)=>order[a.state]-order[b.state]||a.name.localeCompare(b.name));
+   const key=region+'|'+site,open=expanded.has(key)||!!filter||!!document.getElementById('search').value;
+   const regionPath=(devs.find(t=>t.region_path)||{}).region_path||'';
+   html+=`<tr class="site-row" onclick="toggleKey('${key.replace(/'/g,"\\'")}')">
+    <td><span class="arrow" data-arrow="${esc(key)}">${open?'▾':'▸'}</span><i class="dot ${groupLight(devs)}"></i>${esc(site)}
+    <span class="muted">（${countsText(devs)}${regionPath?'｜'+esc(regionPath):''}）</span></td>
+    <td colspan="6"></td></tr>`;
+   const locs={};devs.forEach(t=>{const l=t.location_path||t.location||'';(locs[l]=locs[l]||[]).push(t);});
+   const devRow=(t,locKey)=>`<tr class="device-row${locKey?' in-loc':''}" data-sitekey="${esc(key)}" ${locKey?`data-lockey="${esc(locKey)}"`:''} style="display:${open&&(!locKey||expanded.has(locKey)||filter)?'':'none'}">
+    <td><i class="dot ${t.state}"></i><a href="/target?id=${t.id}">${esc(t.name)}</a>${connIcons(t)}${(t.source==='netbox'||t.source==='csv')?`<span onclick="showDevice(${t.id},'${t.name.replace(/'/g,"\\'")}')">${NB_ICON}</span>`:''}<div class="muted">${esc(t.ip)}</div></td>
+    <td><span class="${stateClass(t.state)}"><strong>${STATE_LABEL[t.state]}</strong></span>
+    <div class="reason">${esc(t.state_reason||'')}${t.state_duration_minutes!=null?'・持續 '+t.state_duration_minutes+' 分':''}</div></td>
+    <td>${fmt(t.median_ms,' ms')}</td><td>${fmt(t.loss_pct,' %')}</td><td>${fmt(t.jitter_ms,' ms')}</td>
+    <td><a href="/target?id=${t.id}"><canvas class="mini" data-mini="${t.id}"></canvas></a></td>
+    <td>${esc(t.device_model||'')}</td></tr>`;
+   for(const loc of Object.keys(locs).sort((a,b)=>(a==='')-(b==='')||a.localeCompare(b))){
+    if(!loc){locs[loc].forEach(t=>html+=devRow(t,''));continue;}
+    const ldevs=locs[loc],lkey=key+'|'+loc,lopen=expanded.has(lkey)||!!filter;
+    html+=`<tr class="loc-row" data-sitekey="${esc(key)}" style="display:${open?'':'none'}" onclick="toggleKey('${lkey.replace(/'/g,"\\'")}')">
+     <td><span class="arrow" data-arrow="${esc(lkey)}">${lopen?'▾':'▸'}</span><i class="dot ${groupLight(ldevs)}"></i>${esc(loc)}
+     <span class="muted">（${countsText(ldevs)}）</span></td><td colspan="6"></td></tr>`;
+    ldevs.forEach(t=>html+=devRow(t,lkey));
+   }
   }
-  document.getElementById('content').innerHTML=html+'</table>';
+  html+='</table></div>';
+ }
+ document.getElementById('content').innerHTML=html||'<div class="panel muted">沒有符合篩選的設備。</div>';
+ document.querySelectorAll('canvas[data-mini]').forEach(cv=>drawMini(cv,mini[cv.dataset.mini]));
+}
+async function load(){
+ try{
+  const [r,rm]=await Promise.all([
+   fetch(`/api/overview?period=${period}&mode=${mode}`),fetch('/api/mini')]);
+  overview=await r.json();mini=await rm.json();
+  if(overview.web_scheme)webScheme=overview.web_scheme;
+  renderOverview();
+ }catch(e){document.getElementById('summary').textContent='載入失敗：'+e;}
+}
+async function loadReport(){
+ const group=document.getElementById('reportGroup').value;
+ const d=await(await fetch(`/api/availability?period=${period}&mode=${mode}&group=${group}`)).json();
+ document.getElementById('reportTitle').textContent=`${d.bounds.label} Availability 報表（${mode}）`;
+ document.getElementById('reportTable').innerHTML='<table><tr><th>名稱</th><th>設備</th><th>Availability</th><th>Healthy</th><th>Downtime</th><th>Incidents</th><th>最長 Down</th><th>Packet loss</th><th>平均延遲</th><th>資料品質</th></tr>'+
+ d.rows.map(r=>`<tr><td>${esc(r.name)}</td><td>${r.device_count}</td><td>${pct(r.availability_pct)}</td><td>${pct(r.healthy_pct)}</td><td>${r.downtime_minutes} 分</td><td>${r.incident_count}</td><td>${r.longest_down_minutes} 分</td><td>${fmt(r.packet_loss_pct,' %',3)}</td><td>${fmt(r.avg_latency_ms,' ms')}</td><td>${esc(r.quality)}</td></tr>`).join('')+'</table>';
+}
+function slaStatus(value,limit){if(value==null)return '<span class="muted">無資料</span>';return value<=limit?'<span class="ok">Reference 內</span>':'<span class="bad">超過 Reference</span>';}
+async function loadSla(){
+ const input=document.getElementById('slaMonth');
+ if(!input.value){const now=new Date();input.value=now.toISOString().slice(0,7);}
+ const d=await(await fetch('/api/sla?month='+encodeURIComponent(input.value))).json();
+ document.getElementById('slaDisclaimer').textContent=d.disclaimer+' Profile：'+d.profile.profile;
+ document.getElementById('slaRegions').innerHTML='<table><tr><th>區域</th><th>設備</th><th>平均延遲 / 上限</th><th>Packet loss / 上限</th><th>Average jitter / 上限</th><th>Jitter 超限比例</th><th>Availability</th></tr>'+
+ d.regions.map(r=>`<tr><td>${esc(r.name)}</td><td>${r.device_count}</td>
+ <td>${fmt(r.avg_latency_ms,' ms')} / ${r.latency_ceiling_ms?r.latency_ceiling_ms+' ms':'—'}<br>${r.latency_ceiling_ms?slaStatus(r.avg_latency_ms,r.latency_ceiling_ms):''}</td>
+ <td>${fmt(r.packet_loss_pct,' %',3)} / ${d.profile.packet_loss_pct}%<br>${slaStatus(r.packet_loss_pct,d.profile.packet_loss_pct)}</td>
+ <td>${fmt(r.avg_jitter_ms,' ms',3)} / ${d.profile.average_jitter_ms} ms<br>${slaStatus(r.avg_jitter_ms,d.profile.average_jitter_ms)}</td>
+ <td>${fmt(r.jitter_over_pct,' %',3)} / ${d.profile.maximum_jitter_exceed_pct}%</td><td>${pct(r.availability_pct)}</td></tr>`).join('')+'</table>';
+ document.getElementById('slaOutages').innerHTML=d.outages_over_threshold.length?
+ '<table><tr><th>開始</th><th>設備</th><th>Site / Location</th><th>持續</th><th>原因</th></tr>'+
+ d.outages_over_threshold.map(e=>`<tr><td>${new Date(e.start_ts*1000).toLocaleString()}</td><td>${esc(e.name)}</td><td>${esc(e.group_site)} / ${esc(e.location_path||'')}</td><td>${e.duration_minutes} 分</td><td>${esc(e.reason||'')}</td></tr>`).join('')+'</table>'
+ :'<div class="muted">本月尚無超過門檻的 Down 事件。</div>';
+ document.getElementById('slaDevices').innerHTML='<table><tr><th>設備</th><th>區域 / Site</th><th>平均延遲</th><th>Packet loss</th><th>Average jitter</th><th>Availability</th></tr>'+
+ d.worst_devices.map(r=>`<tr><td><a href="/target?id=${r.id}">${esc(r.name)}</a></td><td>${esc(r.region)} / ${esc(r.site)}</td><td>${fmt(r.avg_latency_ms,' ms')}</td><td>${fmt(r.packet_loss_pct,' %',3)}</td><td>${fmt(r.avg_jitter_ms,' ms',3)}</td><td>${pct(r.availability_pct)}</td></tr>`).join('')+'</table>';
+}
+load();setInterval(load,60000);
+</script></body></html>"""
+
+
+TARGET_HTML = r"""<!DOCTYPE html>
+<html lang="zh-TW"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>設備 Performance</title>
+<style>
+:root{--bg:#0d1117;--panel:#161b22;--line:#30363d;--text:#e6edf3;--muted:#9da7b3;--blue:#58a6ff;--green:#3fb950;--yellow:#d29922;--orange:#f0883e;--red:#f85149}
+*{box-sizing:border-box}body{font-family:system-ui,sans-serif;margin:0;background:var(--bg);color:var(--text)}
+.wrap{max-width:1400px;margin:0 auto;padding:18px 22px 36px}a{color:var(--blue);text-decoration:none}
+h2{margin:8px 0 4px}h3{font-size:15px;color:var(--blue);margin:22px 0 4px}.muted{color:var(--muted)}.small{font-size:13px;color:var(--muted)}
+.controls{display:flex;gap:8px;flex-wrap:wrap;margin:16px 0}.controls button,.btn{background:#1c2330;color:var(--text);border:1px solid var(--line);border-radius:7px;padding:7px 12px;cursor:pointer}
+.controls button.active{background:#1f4d7a}.cards{display:grid;grid-template-columns:repeat(6,minmax(140px,1fr));gap:12px;margin:14px 0}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px}.card .num{font-size:24px;font-weight:700}.card .label{color:var(--muted);font-size:13px;margin-top:4px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;margin:14px 0}
+canvas{background:#fff;width:100%;border:1px solid #444;border-radius:4px}.stats{color:var(--muted);font-size:13px;margin:2px 0 6px}
+table{border-collapse:collapse;width:100%;font-size:13px}th,td{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left}th{color:var(--muted)}
+.ok{color:var(--green)}.warn{color:var(--yellow)}.crit{color:var(--orange)}.bad{color:var(--red)}
+@media(max-width:1000px){.cards{grid-template-columns:repeat(3,1fr)}}@media(max-width:620px){.cards{grid-template-columns:repeat(2,1fr)}.wrap{padding:14px}}
+</style></head><body><div class="wrap">
+<p><a href="/">← 回 Availability 總覽</a></p>
+<h2 id="title">載入中…</h2><div class="small" id="subtitle"></div>
+<div class="controls" id="periodSeg">
+<button data-period="day" class="active">Daily</button><button data-period="week">Weekly</button>
+<button data-period="month">Monthly</button><button data-period="year">Yearly</button>
+<select id="modeSel" style="background:#161b22;color:#e6edf3;border:1px solid #30363d;border-radius:7px;padding:7px">
+<option value="rolling">Rolling</option><option value="calendar">Calendar</option></select>
+</div>
+<div class="cards" id="cards"></div>
+<div class="panel"><h3 style="margin-top:0">Baseline 與判定</h3><div id="baseline" class="small">載入中…</div></div>
+<div id="charts"></div>
+<p class="small">中位數線＋min/max 分布帶；藍色帶為同時間 baseline median～P95；黃／橘虛線為 Warning／Critical 延遲門檻；背景色為異常時段。掉包線色：藍 &lt;5%、金 5–20%、橘 20–50%、紅 ≥50%。</p>
+<div class="panel"><h3 style="margin-top:0">Performance 事件</h3><div id="events">載入中…</div></div>
+</div>
+<script>
+const id=new URLSearchParams(location.search).get('id');
+let period='day',mode='rolling',perf=null;
+const RANGES=[['最近 3 小時',3*3600],['最近 30 小時',30*3600],['最近 10 天',10*86400],['最近 400 天',400*86400]];
+const chartsEl=document.getElementById('charts');
+RANGES.forEach(([label],i)=>{
+ const h=document.createElement('h3');h.textContent=label;chartsEl.appendChild(h);
+ const st=document.createElement('div');st.className='stats';st.id='stats'+i;chartsEl.appendChild(st);
+ const c=document.createElement('canvas');c.id='chart'+i;c.height=220;chartsEl.appendChild(c);
+});
+function esc(v){return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;');}
+function fmt(v,suffix='',digits=1){return v==null||!isFinite(v)?'—':Number(v).toFixed(digits)+suffix;}
+function pct(v){return v==null?'—':Number(v).toFixed(v>=99.9?3:2)+'%';}
+document.querySelectorAll('#periodSeg button').forEach(b=>b.onclick=()=>{
+ period=b.dataset.period;document.querySelectorAll('#periodSeg button').forEach(x=>x.classList.toggle('active',x===b));loadPerformance();});
+document.getElementById('modeSel').onchange=e=>{mode=e.target.value;loadPerformance();};
+async function loadPerformance(){
+ perf=await(await fetch(`/api/performance?id=${id}&period=${period}&mode=${mode}`)).json();
+ const t=perf.target,av=perf.availability,st=perf.stats;
+ document.getElementById('title').textContent=`${t.name}（${t.ip}）`;
+ document.getElementById('subtitle').textContent=[t.group_region_tag,t.region_path,t.group_site,t.location_path||t.location,t.rack,t.role,t.device_model].filter(Boolean).join('｜');
+ const cards=[
+  [pct(av.availability_pct),'Availability'],[pct(av.healthy_pct),'Healthy'],
+  [(av.downtime_minutes||0)+' 分','Downtime'],[av.incident_count||0,'Down incidents'],
+  [fmt(st.latency_p95_ms,' ms'),'Latency P95'],[fmt(st.loss_avg_pct,' %',3),'Packet loss'],
+  [fmt(st.jitter_avg_ms,' ms',3),'Average jitter'],[fmt(st.jitter_p95_ms,' ms'),'Jitter P95'],
+  [fmt(st.latency_avg_ms,' ms'),'Latency average'],[fmt(st.latency_max_ms,' ms'),'Latency max'],
+  [(av.warning_minutes||0)+' 分','Warning'],[(av.critical_minutes||0)+' 分','Critical']];
+ document.getElementById('cards').innerHTML=cards.map(c=>`<div class="card"><div class="num">${c[0]}</div><div class="label">${c[1]}</div></div>`).join('');
+ const b=perf.baseline,cfg=perf.performance_config;
+ document.getElementById('baseline').innerHTML=b?
+  `同時間 baseline（過去 ${cfg.baseline_days} 天、${b.day_type==='weekend'?'週末':'工作日'} ${b.hour}:00 前後）：median <strong>${fmt(b.median_ms,' ms')}</strong>、P95 <strong>${fmt(b.p95_ms,' ms')}</strong>、樣本 ${b.samples}。`+
+  `Warning 門檻約 ${fmt(Math.max(b.p95_ms*cfg.baseline_warn_ratio,b.median_ms+cfg.baseline_warn_delta_ms),' ms')}；Critical 門檻約 ${fmt(Math.max(b.p95_ms*cfg.baseline_crit_ratio,b.median_ms+cfg.baseline_crit_delta_ms),' ms')}。`
+  :'Baseline 資料尚不足（learning），目前先以絕對門檻判定；累積同時間歷史後自動啟用。';
+ document.getElementById('events').innerHTML=perf.events.length?
+ '<table><tr><th>開始</th><th>結束</th><th>持續</th><th>最高狀態</th><th>原因</th><th>Peak latency</th><th>Peak loss</th><th>Peak jitter</th></tr>'+
+ perf.events.map(e=>`<tr><td>${new Date(e.start_ts*1000).toLocaleString()}</td><td>${e.end_ts?new Date(e.end_ts*1000).toLocaleString():'進行中'}</td><td>${e.duration_minutes} 分</td><td>${esc(e.peak_state)}</td><td>${esc(e.message||e.reason||'')}</td><td>${fmt(e.peak_latency_ms,' ms')}</td><td>${fmt(e.peak_loss_pct,' %')}</td><td>${fmt(e.peak_jitter_ms,' ms')}</td></tr>`).join('')+'</table>'
+ :'<div class="muted">此期間沒有 Warning／Critical／Down 事件。</div>';
+}
+function lossColor(loss){if(loss==null||loss<5)return '#0057b8';if(loss<20)return '#c9a000';if(loss<50)return '#e67300';return '#d00';}
+function fmtTick(ts,rangeSec){const d=new Date(ts*1000),p=n=>String(n).padStart(2,'0');
+ if(rangeSec<=30*3600)return p(d.getHours())+':'+p(d.getMinutes());
+ if(rangeSec<=10*86400)return(d.getMonth()+1)+'/'+d.getDate()+' '+p(d.getHours())+':00';
+ return d.getFullYear()+'/'+(d.getMonth()+1);}
+async function loadCharts(){
+ for(let i=0;i<RANGES.length;i++){
+  const sec=RANGES[i][1];
+  const d=await(await fetch(`/api/series?id=${id}&range=${sec}`)).json();
+  draw(document.getElementById('chart'+i),d.points,sec,d.baseline,d.performance_config);
+  const pts=d.points.filter(p=>p.median_ms!=null),el=document.getElementById('stats'+i);
+  if(pts.length){
+   const med=pts.map(p=>p.median_ms),avg=med.reduce((a,b)=>a+b,0)/med.length;
+   const mx=Math.max(...pts.map(p=>p.max_ms||p.median_ms));
+   const lossAvg=d.points.reduce((a,p)=>a+(p.loss_pct||0),0)/d.points.length;
+   const jit=d.points.filter(p=>p.jitter_ms!=null).map(p=>p.jitter_ms);
+   el.textContent=`平均 ${avg.toFixed(1)} ms｜最大 ${mx.toFixed(1)} ms｜平均掉包 ${lossAvg.toFixed(2)} %｜平均 jitter ${jit.length?(jit.reduce((a,b)=>a+b,0)/jit.length).toFixed(2):'—'} ms｜${d.points.length} 點`;
+  }else el.textContent='此範圍尚無數據';
+ }
+}
+function draw(c,points,rangeSec,baseline,cfg){
+ const H=220,padL=70,padR=14,padT=12,padB=34,W=c.clientWidth||900;
+ c.width=W*devicePixelRatio;c.height=H*devicePixelRatio;
+ const ctx=c.getContext('2d');ctx.scale(devicePixelRatio,devicePixelRatio);ctx.clearRect(0,0,W,H);
+ const now=Date.now()/1000,t0=now-rangeSec;ctx.font='13px sans-serif';
+ if(!points.length){ctx.fillStyle='#666';ctx.fillText('此範圍尚無數據',padL,H/2);return;}
+ let ymax=0;points.forEach(p=>{if(p.max_ms)ymax=Math.max(ymax,p.max_ms);});
+ if(baseline)ymax=Math.max(ymax,baseline.p95_ms*1.4);
+ ymax=Math.max(ymax*1.15,10);
+ const X=ts=>padL+(W-padL-padR)*(ts-t0)/rangeSec,Y=v=>H-padB-(H-padT-padB)*v/ymax;
+ // 異常時段背景
+ points.forEach((p,i)=>{
+  let state=p.state;
+  if(!state){if(p.down_minutes)state='down';else if(p.critical_minutes)state='critical';else if(p.warning_minutes)state='warning';}
+  if(!state||state==='up')return;
+  const next=points[i+1]?points[i+1].ts:p.ts+rangeSec/points.length;
+  ctx.fillStyle=state==='down'?'rgba(248,81,73,.16)':state==='critical'?'rgba(240,136,62,.16)':'rgba(210,153,34,.14)';
+  ctx.fillRect(X(p.ts),padT,Math.max(1,X(next)-X(p.ts)),H-padT-padB);
+ });
+ ctx.strokeStyle='#ddd';ctx.fillStyle='#333';
+ for(let i=0;i<=4;i++){const v=ymax*i/4,y=Y(v);ctx.beginPath();ctx.moveTo(padL,y);ctx.lineTo(W-padR,y);ctx.stroke();ctx.textAlign='right';ctx.fillText(v.toFixed(0)+' ms',padL-8,y+4);}
+ ctx.textAlign='center';
+ for(let i=0;i<=8;i++){const ts=t0+rangeSec*i/8,x=X(ts);ctx.strokeStyle='#eee';ctx.beginPath();ctx.moveTo(x,padT);ctx.lineTo(x,H-padB);ctx.stroke();ctx.fillStyle='#333';ctx.fillText(fmtTick(ts,rangeSec),x,H-12);}
+ if(baseline){
+  ctx.fillStyle='rgba(88,166,255,.16)';
+  ctx.fillRect(padL,Y(baseline.p95_ms),W-padL-padR,Math.max(1,Y(baseline.median_ms)-Y(baseline.p95_ms)));
+  ctx.fillStyle='#245';ctx.textAlign='left';ctx.fillText('baseline P95 '+baseline.p95_ms.toFixed(1)+' ms',padL+6,Y(baseline.p95_ms)-4);
+ }
+ if(cfg){
+  [[cfg.latency_warn_ms,'#c9a000','Warning'],[cfg.latency_crit_ms,'#e67300','Critical']].forEach(([v,color,label])=>{
+   if(v<ymax){ctx.strokeStyle=color;ctx.setLineDash([6,4]);ctx.beginPath();ctx.moveTo(padL,Y(v));ctx.lineTo(W-padR,Y(v));ctx.stroke();ctx.setLineDash([]);ctx.fillStyle=color;ctx.textAlign='right';ctx.fillText(label+' '+v+' ms',W-padR-4,Y(v)-4);}
+  });
+ }
+ ctx.beginPath();let started=false;
+ points.forEach(p=>{if(p.max_ms==null){started=false;return;}const x=X(p.ts),y=Y(p.max_ms);started?ctx.lineTo(x,y):ctx.moveTo(x,y);started=true;});
+ [...points].reverse().forEach(p=>{if(p.min_ms!=null)ctx.lineTo(X(p.ts),Y(p.min_ms));});
+ ctx.closePath();ctx.fillStyle='rgba(90,140,220,.35)';ctx.fill();
+ ctx.lineWidth=1.8;
+ for(let i=1;i<points.length;i++){const a=points[i-1],b=points[i];if(a.median_ms==null||b.median_ms==null)continue;
+  ctx.beginPath();ctx.moveTo(X(a.ts),Y(a.median_ms));ctx.lineTo(X(b.ts),Y(b.median_ms));ctx.strokeStyle=lossColor(b.loss_pct);ctx.stroke();}
+ points.forEach(p=>{if(p.median_ms==null&&p.loss_pct>=50){ctx.fillStyle='#d00';ctx.fillRect(X(p.ts)-1,H-padB-4,2,4);}});
+}
+async function load(){await loadPerformance();await loadCharts();}
+load();setInterval(load,60000);window.addEventListener('resize',loadCharts);
+</script></body></html>"""
+
+
+ADMIN_HTML = r"""<!DOCTYPE html>
+<html lang="zh-TW"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>後台管理與設定 — DC–Branch 網路監控</title>
+<style>
+:root{--bg:#0d1117;--panel:#161b22;--line:#30363d;--text:#e6edf3;--muted:#9da7b3;--blue:#58a6ff;--green:#3fb950;--red:#f85149}
+*{box-sizing:border-box}body{font-family:system-ui,sans-serif;margin:0;background:var(--bg);color:var(--text)}
+.wrap{max-width:1400px;margin:0 auto;padding:18px 22px 36px}h1{font-size:24px}h2{font-size:17px;color:var(--blue);margin:0 0 14px}
+a{color:var(--blue);text-decoration:none}.panel{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px;margin:16px 0}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(240px,1fr));gap:14px 18px}
+.field label{display:block;font-size:13px;color:var(--muted);margin-bottom:5px}.field .help{font-size:12px;color:var(--muted);margin-top:4px}
+input,select,textarea{background:#0d1117;color:var(--text);border:1px solid var(--line);border-radius:7px;padding:8px 10px;width:100%}
+textarea{min-height:82px}button{background:#1f4d7a;color:white;border:1px solid #2f6fab;border-radius:7px;padding:8px 15px;cursor:pointer}
+button.plain{background:#1c2330;border-color:var(--line);color:var(--text)}button.danger{background:#5a2020;border-color:#8b3030}
+.actions{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:16px}.msg{color:var(--green);font-size:14px}.err{color:var(--red)}
+.note{background:#17202b;border:1px solid #2c3e50;border-radius:9px;padding:12px 14px;color:#c9d6e3;line-height:1.55}
+table{border-collapse:collapse;width:100%;font-size:13px}th,td{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left}th{color:var(--muted)}
+tr:hover{background:#1a2029}.off{color:#777}.src{color:var(--blue)}.source{font-size:11px;color:#8b949e}
+@media(max-width:1000px){.grid{grid-template-columns:repeat(2,1fr)}}@media(max-width:640px){.grid{grid-template-columns:1fr}.wrap{padding:14px}}
+</style></head><body><div class="wrap">
+<p><a href="/">← 回總覽</a></p><h1>後台管理與設定</h1>
+<div class="note" id="settingsNote">載入設定中…</div>
+
+<section class="panel"><h2>NetBox 同步</h2>
+<div class="grid" id="netboxSettings"></div>
+<div class="field" style="margin-top:14px"><label>同步 Role（每行一個；空白＝全部 Role，慎用）</label>
+<textarea id="roles"></textarea><div class="help">修改 Role 後可按「立即同步 NetBox」套用；排程同步也會使用新清單。</div></div>
+<div class="actions"><button onclick="syncNow()">立即同步 NetBox</button>
+<span id="syncMsg" class="msg"></span><span class="source" id="lastSync"></span></div>
+</section>
+
+<section class="panel"><h2>量測設定</h2><div class="grid" id="measureSettings"></div></section>
+<section class="panel"><h2>Performance 判定門檻</h2><div class="grid" id="performanceSettings"></div></section>
+<section class="panel"><h2>NTT-GIN SLA Reference</h2><div class="grid" id="slaSettings"></div>
+<p class="source">公開 SLA 參考：<a href="https://www.gin.ntt.net/support-center/service-level-agreements-slas/our-global-ip-network/" target="_blank" rel="noopener">NTT-GIN Our Global IP Network</a>。實際合約與 endpoint 以公司合約為準。</p></section>
+<section class="panel"><h2>資料保留與顯示</h2><div class="grid" id="retentionSettings"></div></section>
+
+<div class="actions"><button onclick="saveSettings()">儲存全部設定</button>
+<button class="plain" onclick="resetSettings()">清除後台覆寫，回到 config.json</button>
+<span id="settingsMsg" class="msg"></span></div>
+
+<section class="panel"><h2>新增自訂設備</h2>
+<div class="grid">
+<div class="field"><label>設備名稱（hostname）</label><input id="f-name"></div>
+<div class="field"><label>IP</label><input id="f-ip"></div>
+<div class="field"><label>Catalog（分組，如 APAC）</label><input id="f-catalog" list="catalogs"><datalist id="catalogs"></datalist></div>
+<div class="field"><label>Site</label><input id="f-site" list="sites"><datalist id="sites"></datalist></div>
+<div class="field"><label>Location（機房，如 NTC.MER.02F）</label><input id="f-location" list="locations"><datalist id="locations"></datalist></div>
+<div class="field"><label>型號（可空）</label><input id="f-model"></div>
+</div>
+<div class="actions"><button onclick="addTarget()">新增設備</button><span id="msg" class="msg"></span></div>
+<p class="source">Catalog／Site／Location 可輸入新名稱建立分組；Location 是機房名稱，之後與溫控整合時用它對房間。</p>
+</section>
+
+<section class="panel"><h2>監控設備清單 <span id="count" class="source"></span></h2>
+<div class="field" style="max-width:520px"><label>篩選</label>
+<input id="filter" placeholder="名稱 / IP / Site / Location / 來源" oninput="renderTargets()"></div>
+<div id="content" style="margin-top:14px">載入中…</div></section>
+</div>
+<script>
+let all=[],settings=null;
+const FIELD_GROUPS={
+ netboxSettings:[
+  ['netbox.enabled','啟用排程同步','bool','關閉後仍可按立即同步'],
+  ['netbox.sync_interval_minutes','同步間隔（分鐘）','number','預設 360 分鐘＝6 小時；修改後不需重啟'],
+  ['netbox.verify_tls','驗證 NetBox TLS 憑證','bool','公司憑證鏈不完整時才關閉']],
+ measureSettings:[
+  ['measure.interval_seconds','量測間隔（秒）','number','預設 60 秒'],
+  ['measure.pings_per_round','每輪 ping 包數','number','預設 5；提高可改善 loss／jitter 統計'],
+  ['measure.ping_interval_seconds','Ping 間隔（秒）','number',''],
+  ['measure.ping_timeout_seconds','Ping timeout（秒）','number',''],
+  ['measure.tcp_timeout_seconds','TCP timeout（秒）','number','']],
+ performanceSettings:[
+  ['performance.rolling_minutes','滾動判定分鐘','number',''],
+  ['performance.down_confirm_rounds','Down 確認輪數','number',''],
+  ['performance.loss_warn_pct','Loss Warning %','number','最近滾動窗'],
+  ['performance.loss_crit_pct','Loss Critical %','number','最近滾動窗'],
+  ['performance.latency_warn_ms','Latency Warning ms','number',''],
+  ['performance.latency_crit_ms','Latency Critical ms','number',''],
+  ['performance.jitter_warn_ms','Jitter Warning ms','number',''],
+  ['performance.jitter_crit_ms','Jitter Critical ms','number',''],
+  ['performance.baseline_days','Baseline 天數','number',''],
+  ['performance.baseline_warn_ratio','Baseline Warning 倍數','number','乘 baseline P95'],
+  ['performance.baseline_warn_delta_ms','Baseline Warning 最小增量 ms','number',''],
+  ['performance.baseline_crit_ratio','Baseline Critical 倍數','number',''],
+  ['performance.baseline_crit_delta_ms','Baseline Critical 最小增量 ms','number','']],
+ slaSettings:[
+  ['sla.profile','SLA profile','profile','切換後請確認 packet loss 門檻'],
+  ['sla.packet_loss_pct','Packet loss 上限 %','number','Backbone／VLink Asia 0.1；Global Virtual Link 0.3'],
+  ['sla.average_jitter_ms','Average jitter 上限 ms','number','NTT 公開值 0.25 ms'],
+  ['sla.maximum_jitter_ms','Maximum jitter 門檻 ms','number','NTT 公開值 10 ms'],
+  ['sla.maximum_jitter_exceed_pct','Jitter 超限時間上限 %','number','NTT 公開值 0.1%'],
+  ['sla.outage_minutes','Outage 事件門檻（分鐘）','number','NTT 定義超過 15 分鐘'],
+  ['sla.latency_by_region_ms.APAC','APAC latency 上限 ms','number','Intra Asia 95'],
+  ['sla.latency_by_region_ms.CHINA','CHINA latency 上限 ms','number','Intra Asia 95'],
+  ['sla.latency_by_region_ms.EMEA','EMEA latency 上限 ms','number','Asia to Europe 285'],
+  ['sla.latency_by_region_ms.AMER','AMER latency 上限 ms','number','Trans-Pacific 130']],
+ retentionSettings:[
+  ['storage.retention.raw_1min_days','1 分鐘資料保留天數','number',''],
+  ['storage.retention.agg_5min_days','5 分鐘彙總保留天數','number',''],
+  ['storage.retention.agg_1hour_days','1 小時彙總保留天數','number',''],
+  ['dashboard.device_web_scheme','設備 web 連線 scheme','scheme','https 或 http']]
+};
+function esc(v){return String(v==null?'':v).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');}
+function fieldHtml([key,label,type,help]){
+ const value=settings.values[key],source=settings.sources[key];
+ let input='';
+ if(type==='bool')input=`<select data-setting="${key}"><option value="true" ${value?'selected':''}>啟用</option><option value="false" ${!value?'selected':''}>停用</option></select>`;
+ else if(type==='profile')input=`<select data-setting="${key}">
+  <option value="ntt_gin_backbone_reference" ${value==='ntt_gin_backbone_reference'?'selected':''}>NTT-GIN Backbone</option>
+  <option value="ntt_gin_vlink_asia_reference" ${value==='ntt_gin_vlink_asia_reference'?'selected':''}>NTT-GIN VLink (Asia)</option>
+  <option value="ntt_gin_global_virtual_link_reference" ${value==='ntt_gin_global_virtual_link_reference'?'selected':''}>NTT-GIN Global Virtual Link</option></select>`;
+ else if(type==='scheme')input=`<select data-setting="${key}"><option ${value==='https'?'selected':''}>https</option><option ${value==='http'?'selected':''}>http</option></select>`;
+ else input=`<input data-setting="${key}" type="number" step="any" value="${esc(value)}">`;
+ return `<div class="field"><label>${label} <span class="source">(${source})</span></label>${input}${help?`<div class="help">${help}</div>`:''}</div>`;
+}
+async function loadSettings(){
+ settings=await(await fetch('/api/admin/settings')).json();
+ for(const [id,fields] of Object.entries(FIELD_GROUPS))
+  document.getElementById(id).innerHTML=fields.map(fieldHtml).join('');
+ document.getElementById('roles').value=(settings.values['import.roles']||[]).join('\n');
+ const s=settings.sensitive;
+ document.getElementById('settingsNote').innerHTML=
+  `後台覆寫值存於 monitor.db，優先於 config.json，儲存後下一輪生效、不需重啟。<br>`+
+  `NetBox base_url：${s.netbox_base_url_configured?'已在 config.json 設定':'尚未設定'}；`+
+  `token：${s.netbox_token_configured?'已在 config.json 設定':'尚未設定'}；`+
+  `Dashboard 密碼：${s.dashboard_password_configured?'已設定':'尚未設定'}。敏感值不會顯示在後台。`;
+ document.getElementById('lastSync').textContent=settings.last_netbox_sync_ts?
+  '上次成功同步：'+new Date(settings.last_netbox_sync_ts*1000).toLocaleString():'尚無成功同步紀錄';
+}
+function collectSettings(){
+ const values={};
+ document.querySelectorAll('[data-setting]').forEach(el=>{
+  const key=el.dataset.setting;
+  if(el.value==='true'||el.value==='false')values[key]=el.value==='true';
+  else if(el.type==='number')values[key]=Number(el.value);
+  else values[key]=el.value;
+ });
+ values['import.roles']=document.getElementById('roles').value.split('\n').map(x=>x.trim()).filter(Boolean);
+ return values;
 }
 async function post(url,data){
-  const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},
-    body:JSON.stringify(data)});
-  return r.json();
+ const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data||{})});
+ return r.json();
+}
+async function saveSettings(){
+ const msg=document.getElementById('settingsMsg');msg.textContent='儲存中…';msg.className='msg';
+ const d=await post('/api/admin/settings',{values:collectSettings()});
+ if(d.error){msg.textContent='儲存失敗：'+d.error;msg.className='msg err';return;}
+ msg.textContent='已儲存，下一輪量測／同步排程生效。';await loadSettings();
+}
+async function resetSettings(){
+ if(!confirm('清除全部後台覆寫，回到 config.json？'))return;
+ const d=await post('/api/admin/settings/reset',{});
+ document.getElementById('settingsMsg').textContent=d.error?('失敗：'+d.error):'已回到 config.json 設定。';
+ await loadSettings();
+}
+async function syncNow(){
+ const msg=document.getElementById('syncMsg');msg.textContent='同步中…';msg.className='msg';
+ await saveSettings();
+ const d=await post('/api/admin/netbox-sync',{});
+ if(d.error){msg.textContent='同步失敗：'+d.error;msg.className='msg err';return;}
+ msg.textContent=`同步完成：共 ${d.total} 台（${Object.entries(d.by_role).map(([k,v])=>k+' '+v).join('、')}）`;
+ await loadSettings();await loadTargets();
+}
+async function loadTargets(){
+ all=await(await fetch('/api/admin/targets')).json();
+ const fill=(id,values)=>document.getElementById(id).innerHTML=[...new Set(values.filter(Boolean))].map(v=>`<option value="${esc(v)}">`).join('');
+ fill('catalogs',all.map(t=>t.group_region_tag));fill('sites',all.map(t=>t.group_site));fill('locations',all.map(t=>t.location));
+ renderTargets();
+}
+function renderTargets(){
+ const q=document.getElementById('filter').value.toLowerCase();
+ const rows=all.filter(t=>!q||[t.name,t.ip,t.group_site,t.location,t.location_path,t.region_path,t.group_region_tag,t.source].join(' ').toLowerCase().includes(q));
+ document.getElementById('count').textContent=`共 ${all.length} 台（啟用 ${all.filter(t=>t.enabled).length}）`+(q?`，篩選後 ${rows.length} 台`:'');
+ let html='<table><tr><th>名稱</th><th>IP</th><th>Catalog</th><th>Region</th><th>Site</th><th>Location</th><th>Rack</th><th>型號</th><th>來源</th><th>狀態</th><th>操作</th></tr>';
+ for(const t of rows){
+  html+=`<tr class="${t.enabled?'':'off'}"><td>${esc(t.name)}</td><td>${esc(t.ip)}</td><td>${esc(t.group_region_tag)}</td><td>${esc(t.region_path)}</td>
+  <td>${esc((t.site_group&&t.site_group!==t.group_site)?t.site_group+' / '+t.group_site:t.group_site)}</td>
+  <td>${esc(t.location_path||t.location)}</td><td>${esc(t.rack)}</td><td>${esc(t.device_model)}</td>
+  <td class="src">${esc(t.source)}</td><td>${t.enabled?'啟用':'停用'}</td>
+  <td><button class="plain" onclick="toggle(${t.id},${t.enabled?0:1})">${t.enabled?'停用':'啟用'}</button>
+  <button class="danger" onclick="del(${t.id},'${esc(t.name).replace(/'/g,"\\'")}')">刪除</button></td></tr>`;
+ }
+ document.getElementById('content').innerHTML=html+'</table>';
 }
 async function addTarget(){
-  const name=document.getElementById('f-name').value.trim();
-  const ip=document.getElementById('f-ip').value.trim();
-  if(!name||!ip){alert('名稱和 IP 必填');return;}
-  const d=await post('/api/admin/add',{name,ip,
-    group_region_tag:document.getElementById('f-catalog').value.trim(),
-    group_site:document.getElementById('f-site').value.trim(),
-    location:document.getElementById('f-location').value.trim(),
-    location_path:document.getElementById('f-location').value.trim(),
-    device_model:document.getElementById('f-model').value.trim()});
-  document.getElementById('msg').textContent=d.error?('失敗：'+d.error):('已新增 '+name);
-  if(!d.error){document.getElementById('f-name').value='';
-    document.getElementById('f-ip').value='';load();}
+ const name=document.getElementById('f-name').value.trim(),ip=document.getElementById('f-ip').value.trim();
+ if(!name||!ip){alert('名稱和 IP 必填');return;}
+ const d=await post('/api/admin/add',{name,ip,
+  group_region_tag:document.getElementById('f-catalog').value.trim(),
+  group_site:document.getElementById('f-site').value.trim(),
+  location:document.getElementById('f-location').value.trim(),
+  location_path:document.getElementById('f-location').value.trim(),
+  device_model:document.getElementById('f-model').value.trim()});
+ document.getElementById('msg').textContent=d.error?('失敗：'+d.error):('已新增 '+name);
+ if(!d.error){document.getElementById('f-name').value='';document.getElementById('f-ip').value='';loadTargets();}
 }
-async function toggle(id,enabled){await post('/api/admin/toggle',{id,enabled});load();}
+async function toggle(id,enabled){await post('/api/admin/toggle',{id,enabled});loadTargets();}
 async function del(id,name){
-  if(!confirm('刪除 '+name+'？量測歷史也會一起刪除。'+
-    '\\n（netbox/csv 來源的設備下次同步/匯入會再回來）'))return;
-  await post('/api/admin/delete',{id});load();
+ if(!confirm('刪除 '+name+'？量測歷史也會一起刪除。\n（netbox/csv 來源下次同步/匯入會再回來）'))return;
+ await post('/api/admin/delete',{id});loadTargets();
 }
-load();
+loadSettings();loadTargets();
 </script></body></html>"""
 
 
 
-def make_handler(storage, cfg):
-    username = cfg["dashboard"].get("username", "")
-    password = cfg["dashboard"].get("password", "")
+_SYNC_LOCK = threading.Lock()
+
+
+def make_handler(storage, base_cfg):
+    username = base_cfg["dashboard"].get("username", "")
+    password = base_cfg["dashboard"].get("password", "")
     expected = "Basic " + base64.b64encode(
         f"{username}:{password}".encode()).decode() if password else None
 
+    def effective_cfg():
+        cfg = settings_mod.effective_config(
+            base_cfg, storage.get_setting_overrides())
+        storage.update_config(cfg)
+        return cfg
+
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
-            pass  # 不洗版 log
+            pass
 
         def _auth_ok(self):
-            if expected is None:
-                return True
-            return self.headers.get("Authorization", "") == expected
+            return expected is None or \
+                self.headers.get("Authorization", "") == expected
 
         def _send(self, code, body, content_type="text/html; charset=utf-8"):
             data = body.encode("utf-8") if isinstance(body, str) else body
@@ -456,139 +679,220 @@ def make_handler(storage, cfg):
             self.end_headers()
             self.wfile.write(data)
 
+        def _json(self, data, code=200):
+            self._send(code, json.dumps(data, ensure_ascii=False),
+                       "application/json; charset=utf-8")
+
+        def _require_auth(self):
+            if self._auth_ok():
+                return True
+            self.send_response(401)
+            self.send_header(
+                "WWW-Authenticate", 'Basic realm="network-monitor"')
+            self.end_headers()
+            return False
+
         def do_GET(self):
-            if not self._auth_ok():
-                self.send_response(401)
-                self.send_header("WWW-Authenticate", 'Basic realm="network-monitor"')
-                self.end_headers()
+            if not self._require_auth():
                 return
             parsed = urlparse(self.path)
-            if parsed.path == "/":
-                self._send(200, INDEX_HTML)
-            elif parsed.path == "/target":
-                self._send(200, TARGET_HTML)
-            elif parsed.path == "/admin":
-                self._send(200, ADMIN_HTML)
-            elif parsed.path == "/api/device":
-                # v1.7：直接讀 sync/CSV 匯入時存進 DB 的快取，不再即時打 NetBox API
-                qs = parse_qs(parsed.query)
-                try:
+            qs = parse_qs(parsed.query)
+            cfg = effective_cfg()
+            try:
+                if parsed.path == "/":
+                    self._send(200, INDEX_HTML)
+                elif parsed.path == "/target":
+                    self._send(200, TARGET_HTML)
+                elif parsed.path == "/admin":
+                    self._send(200, ADMIN_HTML)
+                elif parsed.path == "/api/overview":
+                    data = storage.overview(
+                        qs.get("period", ["day"])[0],
+                        qs.get("mode", ["rolling"])[0])
+                    data["web_scheme"] = cfg["dashboard"].get(
+                        "device_web_scheme", "https")
+                    self._json(data)
+                elif parsed.path == "/api/availability":
+                    self._json(storage.availability(
+                        qs.get("period", ["day"])[0],
+                        qs.get("mode", ["rolling"])[0],
+                        qs.get("group", ["role"])[0]))
+                elif parsed.path == "/api/performance":
+                    data = storage.performance(
+                        int(qs["id"][0]),
+                        qs.get("period", ["day"])[0],
+                        qs.get("mode", ["rolling"])[0])
+                    if data is None:
+                        self._json({"error": "找不到設備"}, 404)
+                    else:
+                        self._json(data)
+                elif parsed.path == "/api/sla":
+                    self._json(storage.sla_reference(
+                        qs.get("month", [None])[0]))
+                elif parsed.path == "/api/device":
                     tid = int(qs["id"][0])
-                except (KeyError, ValueError, IndexError):
-                    self._send(400, "bad request", "text/plain")
-                    return
-                target = next((t for t in storage.list_targets(enabled_only=False)
-                               if t["id"] == tid), None)
-                if not target:
-                    self._send(200, json.dumps({"error": "找不到設備"}),
-                               "application/json; charset=utf-8")
-                    return
-                site_disp = target.get("group_site", "")
-                if target.get("site_group") and target["site_group"] != site_disp:
-                    site_disp = f"{target['site_group']} / {site_disp}"
-                detail = {
-                    "name": target.get("name", ""),
-                    "status": target.get("netbox_status", ""),
-                    "role": target.get("role", ""),
-                    "device_type": target.get("device_model", ""),
-                    "manufacturer": target.get("manufacturer", ""),
-                    "platform": target.get("platform", ""),
-                    "serial": target.get("serial", ""),
-                    "asset_tag": target.get("asset_tag", ""),
-                    "site": site_disp,
-                    "region": target.get("region_path", ""),
-                    "location": target.get("location_path", "")
-                                or target.get("location", ""),
-                    "rack": target.get("rack", ""),
-                    "primary_ip4": target.get("ip", ""),
-                    "primary_ip6": target.get("primary_ip6", ""),
-                    "tags": target.get("tags", ""),
-                    "comments": target.get("comments", ""),
-                    "last_updated": target.get("netbox_updated", ""),
-                }
-                self._send(200, json.dumps(detail, ensure_ascii=False),
-                           "application/json; charset=utf-8")
-            elif parsed.path == "/api/admin/targets":
-                body = json.dumps(storage.list_targets(enabled_only=False),
-                                  ensure_ascii=False)
-                self._send(200, body, "application/json; charset=utf-8")
-            elif parsed.path == "/api/status":
-                body = json.dumps({
-                    "targets": storage.latest_status(),
-                    "threshold": cfg["threshold"],
-                    "web_scheme": cfg["dashboard"].get(
-                        "device_web_scheme", "https"),
-                }, ensure_ascii=False)
-                self._send(200, body, "application/json; charset=utf-8")
-            elif parsed.path == "/api/series":
-                qs = parse_qs(parsed.query)
-                try:
+                    target = next(
+                        (t for t in storage.list_targets(enabled_only=False)
+                         if t["id"] == tid), None)
+                    if not target:
+                        self._json({"error": "找不到設備"})
+                        return
+                    site_disp = target.get("group_site", "")
+                    if target.get("site_group") and \
+                            target["site_group"] != site_disp:
+                        site_disp = f"{target['site_group']} / {site_disp}"
+                    self._json({
+                        "name": target.get("name", ""),
+                        "status": target.get("netbox_status", ""),
+                        "role": target.get("role", ""),
+                        "device_type": target.get("device_model", ""),
+                        "manufacturer": target.get("manufacturer", ""),
+                        "platform": target.get("platform", ""),
+                        "serial": target.get("serial", ""),
+                        "asset_tag": target.get("asset_tag", ""),
+                        "site": site_disp,
+                        "region": target.get("region_path", ""),
+                        "location": target.get("location_path", "")
+                                    or target.get("location", ""),
+                        "rack": target.get("rack", ""),
+                        "primary_ip4": target.get("ip", ""),
+                        "primary_ip6": target.get("primary_ip6", ""),
+                        "tags": target.get("tags", ""),
+                        "comments": target.get("comments", ""),
+                        "last_updated": target.get("netbox_updated", ""),
+                    })
+                elif parsed.path == "/api/admin/targets":
+                    self._json(storage.list_targets(enabled_only=False))
+                elif parsed.path == "/api/admin/settings":
+                    self._json(settings_mod.settings_payload(
+                        base_cfg, storage.get_setting_overrides()))
+                elif parsed.path == "/api/status":
+                    # 相容舊版呼叫端。
+                    data = storage.overview()
+                    self._json({
+                        "targets": data["targets"],
+                        "threshold": cfg.get("threshold", {}),
+                        "performance": cfg.get("performance", {}),
+                        "web_scheme": cfg["dashboard"].get(
+                            "device_web_scheme", "https"),
+                    })
+                elif parsed.path == "/api/series":
                     tid = int(qs["id"][0])
                     range_sec = int(qs.get("range", ["86400"])[0])
-                except (KeyError, ValueError, IndexError):
-                    self._send(400, "bad request", "text/plain")
-                    return
-                target = next((t for t in storage.list_targets(enabled_only=False)
-                               if t["id"] == tid), None)
-                if not target:
+                    target = next(
+                        (t for t in storage.list_targets(enabled_only=False)
+                         if t["id"] == tid), None)
+                    if not target:
+                        self._send(404, "not found", "text/plain")
+                        return
+                    data = storage.series(tid, range_sec)
+                    data["target"] = target
+                    self._json(data)
+                elif parsed.path == "/api/mini":
+                    self._json(storage.mini_series())
+                elif parsed.path == "/api/stats":
+                    self._json(storage.stats())
+                else:
                     self._send(404, "not found", "text/plain")
-                    return
-                body = json.dumps({
-                    "target": target,
-                    "points": storage.series(tid, range_sec),
-                }, ensure_ascii=False)
-                self._send(200, body, "application/json; charset=utf-8")
-            elif parsed.path == "/api/mini":
-                body = json.dumps(storage.mini_series())
-                self._send(200, body, "application/json; charset=utf-8")
-            elif parsed.path == "/api/stats":
-                self._send(200, json.dumps(storage.stats()),
-                           "application/json; charset=utf-8")
-            else:
-                self._send(404, "not found", "text/plain")
+            except (KeyError, ValueError, IndexError) as exc:
+                self._json({"error": f"參數錯誤：{exc}"}, 400)
+            except Exception as exc:  # Dashboard 錯誤回 JSON，方便除錯
+                self._json({"error": str(exc)}, 500)
 
         def do_POST(self):
-            if not self._auth_ok():
-                self.send_response(401)
-                self.send_header("WWW-Authenticate", 'Basic realm="network-monitor"')
-                self.end_headers()
+            if not self._require_auth():
                 return
             parsed = urlparse(self.path)
             try:
                 length = int(self.headers.get("Content-Length", 0))
-                data = json.loads(self.rfile.read(length).decode("utf-8")) if length else {}
+                data = json.loads(
+                    self.rfile.read(length).decode("utf-8")) if length else {}
             except (ValueError, UnicodeDecodeError):
-                self._send(400, json.dumps({"error": "bad json"}),
-                           "application/json; charset=utf-8")
+                self._json({"error": "bad json"}, 400)
                 return
-            if parsed.path == "/api/admin/add":
-                name = str(data.get("name", "")).strip()
-                ip = str(data.get("ip", "")).strip().split("/")[0]
-                if not name or not ip:
-                    self._send(200, json.dumps({"error": "名稱和 IP 必填"}),
-                               "application/json; charset=utf-8")
-                    return
-                tid = storage.add_manual_target({
-                    "name": name, "ip": ip,
-                    "group_region_tag": str(data.get("group_region_tag", "")).strip(),
-                    "group_site": str(data.get("group_site", "")).strip(),
-                    "location": str(data.get("location", "")).strip(),
-                    "location_path": str(data.get("location_path", "")).strip()
-                                     or str(data.get("location", "")).strip(),
-                    "device_model": str(data.get("device_model", "")).strip(),
-                })
-                self._send(200, json.dumps({"ok": True, "id": tid}),
-                           "application/json; charset=utf-8")
-            elif parsed.path == "/api/admin/toggle":
-                storage.set_target_enabled(int(data["id"]), bool(data.get("enabled")))
-                self._send(200, json.dumps({"ok": True}),
-                           "application/json; charset=utf-8")
-            elif parsed.path == "/api/admin/delete":
-                storage.delete_target(int(data["id"]))
-                self._send(200, json.dumps({"ok": True}),
-                           "application/json; charset=utf-8")
-            else:
-                self._send(404, "not found", "text/plain")
+            try:
+                if parsed.path == "/api/admin/settings":
+                    values = settings_mod.validate_settings(
+                        data.get("values") or {})
+                    # SLA profile 切換時，若使用者未同時改 packet loss，
+                    # 套用該 profile 的公開參考值。
+                    if "sla.profile" in values and \
+                            "sla.packet_loss_pct" not in values:
+                        values["sla.packet_loss_pct"] = \
+                            settings_mod.PROFILE_PACKET_LOSS[values["sla.profile"]]
+                    storage.set_setting_overrides(values)
+                    effective_cfg()
+                    self._json({"ok": True})
+                elif parsed.path == "/api/admin/settings/reset":
+                    storage.clear_setting_overrides()
+                    effective_cfg()
+                    self._json({"ok": True})
+                elif parsed.path == "/api/admin/netbox-sync":
+                    cfg = effective_cfg()
+                    netbox_cfg = cfg.get("netbox") or {}
+                    token = str(netbox_cfg.get("token") or "")
+                    if not netbox_cfg.get("base_url") or not token or \
+                            "填你的" in token:
+                        self._json({
+                            "error": "請先在 config.json 設定 NetBox base_url 與 token"})
+                        return
+                    if not _SYNC_LOCK.acquire(blocking=False):
+                        self._json({"error": "NetBox 同步進行中，請稍候"})
+                        return
+                    try:
+                        targets = sync_mod.fetch_netbox_targets(
+                            netbox_cfg,
+                            roles=cfg.get("import", {}).get("roles"))
+                        storage.upsert_targets(targets, source="netbox")
+                        import time
+                        storage.set_setting_overrides({
+                            "_runtime.last_netbox_sync_ts": int(time.time())})
+                        by_role = Counter(
+                            t.get("role") or "未標示 Role" for t in targets)
+                        self._json({
+                            "ok": True, "total": len(targets),
+                            "by_role": dict(sorted(by_role.items()))})
+                    except Exception as exc:
+                        message = str(exc)
+                        # 錯誤訊息不可帶出 token 或內部 base_url。
+                        for secret in (token, netbox_cfg.get("base_url")):
+                            if secret:
+                                message = message.replace(str(secret), "[hidden]")
+                        self._json({"error": message})
+                    finally:
+                        _SYNC_LOCK.release()
+                elif parsed.path == "/api/admin/add":
+                    name = str(data.get("name", "")).strip()
+                    ip = str(data.get("ip", "")).strip().split("/")[0]
+                    if not name or not ip:
+                        self._json({"error": "名稱和 IP 必填"})
+                        return
+                    tid = storage.add_manual_target({
+                        "name": name, "ip": ip,
+                        "group_region_tag": str(
+                            data.get("group_region_tag", "")).strip(),
+                        "group_site": str(data.get("group_site", "")).strip(),
+                        "location": str(data.get("location", "")).strip(),
+                        "location_path": str(
+                            data.get("location_path", "")).strip()
+                            or str(data.get("location", "")).strip(),
+                        "device_model": str(
+                            data.get("device_model", "")).strip(),
+                    })
+                    self._json({"ok": True, "id": tid})
+                elif parsed.path == "/api/admin/toggle":
+                    storage.set_target_enabled(
+                        int(data["id"]), bool(data.get("enabled")))
+                    self._json({"ok": True})
+                elif parsed.path == "/api/admin/delete":
+                    storage.delete_target(int(data["id"]))
+                    self._json({"ok": True})
+                else:
+                    self._send(404, "not found", "text/plain")
+            except ValueError as exc:
+                self._json({"error": str(exc)})
+            except Exception as exc:
+                self._json({"error": str(exc)}, 500)
 
     return Handler
 
