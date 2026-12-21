@@ -7,7 +7,8 @@
     "username": "admin",
     "device_web_scheme": "https",
     "_comment_device_web_scheme": "設備 web 連線 icon 用 https 或 http",
-    "language": "zh-TW"
+    "language": "zh-TW",
+    "theme": "dark"
   },
   "import": {
     "_comment": "CSV 匯入與 NetBox 同步要納入的 Role 名稱；空陣列 = 不篩 Role（全部納入，慎用）。",

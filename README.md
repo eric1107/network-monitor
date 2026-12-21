@@ -164,3 +164,4 @@ Location 是每一間機房的名稱，之後與溫控整合時用它對房間�
 - v1.8.2：介面語言可切換繁體中文／English／日本語／한국어。每頁右上角可即時切換個人語言（存在瀏覽器）；後台「資料保留與顯示」可設定新瀏覽器的預設顯示語言。設備名稱、Site/Location 與 NetBox 原始資料不翻譯。
 - v1.8.3：Dashboard 版面改為 KPI＋Availability 類型/區域堆疊條＋Performance 風險來源＋需要關注清單＋Site/Location/設備樹；移除 Dashboard 上的 NTT-GIN SLA 比較分頁與顯示，路徑門檻只作內部判定來源標籤。
 - v1.8.4：啟動順序改為 Dashboard 先 listen，Availability 回填與 NetBox 同步移到背景執行，baseline 改批次預載快取，mini 圖不阻塞首屏，避免升級後第一次啟動因回填/同步耗時而連不上或一直載入中。
+- v1.8.4 實測修正：分項 Availability 大字成績、Performance Risk 只算真正 Warning/Critical、KPI 點擊跳到設備清單＋Back to top、Availability Report 改名 Availability List、Device 圖 Baseline median/P95 與門檻虛線、後台統一日/夜主題、Path Reference 只留 NTT-GIN IP Transit、Admin Monitored Devices Region tabs、動態文字翻譯補齊。

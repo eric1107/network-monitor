@@ -1512,12 +1512,15 @@ class Storage:
         def trigger_kinds(target):
             reason = target.get("state_reason") or ""
             kinds = []
-            if "觀測Baseline" in reason:
-                kinds.append("baseline")
-            if "路徑門檻" in reason or "NTT路徑參考" in reason:
-                kinds.append("path")
-            if "掉包" in reason or "jitter" in reason.lower():
-                kinds.append("loss_jitter")
+            # 只算真正 Warning/Critical trigger；正常原因也含「路徑門檻」，
+            # 不能用字串比對把 Up 設備算進 risk。
+            if target["state"] in ("warning", "critical"):
+                if "[觀測Baseline]" in reason:
+                    kinds.append("baseline")
+                if "[路徑門檻]" in reason or "[NTT路徑參考]" in reason:
+                    kinds.append("path")
+                if "掉包" in reason or "jitter" in reason.lower():
+                    kinds.append("loss_jitter")
             if target["state"] == "down":
                 kinds.append("down")
             if target["state"] == "nodata":

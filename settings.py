@@ -21,6 +21,7 @@ SETTING_DEFS = {
     "measure.ping_timeout_seconds": ("float", 0.2, 10.0, 2.0),
     "measure.tcp_timeout_seconds": ("float", 0.2, 30.0, 3.0),
     "dashboard.language": ("enum", ("zh-TW", "en", "ja", "ko"), None, "zh-TW"),
+    "dashboard.theme": ("enum", ("dark", "light"), None, "dark"),
     "dashboard.device_web_scheme": ("enum", ("http", "https"), None, "https"),
     "performance.rolling_minutes": ("int", 1, 60, 5),
     "performance.down_confirm_rounds": ("int", 1, 10, 2),
@@ -35,11 +36,8 @@ SETTING_DEFS = {
     "performance.baseline_warn_delta_ms": ("float", 0, 10000, 30),
     "performance.baseline_crit_ratio": ("float", 1.0, 20, 2.0),
     "performance.baseline_crit_delta_ms": ("float", 0, 10000, 100),
-    "sla.profile": ("enum",
-                    ("ntt_gin_ip_transit_reference",
-                     "ntt_gin_backbone_reference",
-                     "ntt_gin_vlink_asia_reference",
-                     "ntt_gin_global_virtual_link_reference"),
+    # 目前只留 NTT-GIN IP Transit；之後其它業者再加入 enum。
+    "sla.profile": ("enum", ("ntt_gin_ip_transit_reference",),
                     None, "ntt_gin_ip_transit_reference"),
     "sla.source_region": ("enum", ("APAC", "CHINA", "EMEA", "AMER"), None, "APAC"),
     "sla.reference_warn_ratio": ("float", 1.0, 3.0, 1.10),
@@ -60,12 +58,7 @@ SETTING_DEFS = {
     "storage.retention.agg_1hour_days": ("int", 30, 3650, 730),
 }
 
-PROFILE_PACKET_LOSS = {
-    "ntt_gin_ip_transit_reference": 0.1,
-    "ntt_gin_backbone_reference": 0.1,
-    "ntt_gin_vlink_asia_reference": 0.1,
-    "ntt_gin_global_virtual_link_reference": 0.3,
-}
+PROFILE_PACKET_LOSS = {"ntt_gin_ip_transit_reference": 0.1}
 
 
 def _get_path(cfg, key, default=None):
