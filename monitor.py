@@ -35,6 +35,21 @@ import sync as sync_mod
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
+def rotate_log_if_needed(path=None, max_bytes=10*1024*1024, keep_bytes=2*1024*1024):
+    """copytruncate：nohup append 的 FD 不變，log 超過上限只留尾端。"""
+    path = path or os.path.join(BASE_DIR, "monitor.log")
+    try:
+        if os.path.getsize(path) <= max_bytes:
+            return False
+        with open(path, "rb+") as f:
+            f.seek(-keep_bytes, os.SEEK_END)
+            tail = f.read()
+            f.seek(0); f.truncate(0); f.write(tail); f.flush()
+        return True
+    except (OSError, ValueError):
+        return False
+
+
 def log(msg):
     print(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {msg}", flush=True)
 
@@ -184,6 +199,7 @@ def main():
             if round_start - last_maintenance >= 300:
                 store.run_aggregation()
                 store.run_retention(cfg["storage"]["retention"])
+                rotate_log_if_needed()
                 last_maintenance = round_start
             overrides = store.get_setting_overrides()
             runtime_last_sync = overrides.get("_runtime.last_netbox_sync_ts")
