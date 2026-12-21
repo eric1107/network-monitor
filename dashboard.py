@@ -124,7 +124,7 @@ function pct(v){return v==null?'—':Number(v).toFixed(v>=99.9?3:2)+'%';}
 function stateClass(s){return s==='up'?'ok':s==='warning'?'warn':s==='critical'?'crit':s==='down'?'bad':'muted';}
 function showView(view){
  document.querySelectorAll('.nav button').forEach(b=>b.classList.toggle('active',b.dataset.view===view));
- ['overview','report','sla'].forEach(v=>document.getElementById('view-'+v).classList.toggle('hidden',v!==view));
+ ['overview','report'].forEach(v=>document.getElementById('view-'+v).classList.toggle('hidden',v!==view));
  if(view==='report')loadReport();
 }
 document.querySelectorAll('#periodSeg button').forEach(b=>b.onclick=()=>{

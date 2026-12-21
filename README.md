@@ -1,4 +1,4 @@
-# DC–Branch 網路效能監控工具（Linux 版 v1.8.3）
+# DC–Branch 網路效能監控工具（Linux 版 v1.8.4）
 
 SmokePing 風格的 DC 到各 Branch SD-WAN 設備效能監控：每分鐘 ICMP ping 一輪，
 長期趨勢圖（中位數＋min/max 分布帶＋掉包著色），Dashboard 一眼看出異常 Branch。
@@ -163,3 +163,4 @@ Location 是每一間機房的名稱，之後與溫控整合時用它對房間�
   原因欄標明觸發軌道。後台可調整來源區域與倍數/增量。
 - v1.8.2：介面語言可切換繁體中文／English／日本語／한국어。每頁右上角可即時切換個人語言（存在瀏覽器）；後台「資料保留與顯示」可設定新瀏覽器的預設顯示語言。設備名稱、Site/Location 與 NetBox 原始資料不翻譯。
 - v1.8.3：Dashboard 版面改為 KPI＋Availability 類型/區域堆疊條＋Performance 風險來源＋需要關注清單＋Site/Location/設備樹；移除 Dashboard 上的 NTT-GIN SLA 比較分頁與顯示，路徑門檻只作內部判定來源標籤。
+- v1.8.4：啟動順序改為 Dashboard 先 listen，Availability 回填與 NetBox 同步移到背景執行，避免升級後第一次啟動因回填/同步耗時而連不上 8080。

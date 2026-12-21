@@ -21,6 +21,7 @@ from collections import Counter
 import json
 import os
 import sys
+import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -138,21 +139,36 @@ def main():
         return 0
 
     apply_manual_targets(store, cfg)
-    backfill = store.backfill_availability()
-    if backfill["exact_rounds"] or backfill["approx_daily_rows"]:
-        log(f"Availability 回填完成：{backfill}")
-    do_netbox_sync(store, cfg)
-
     if args.once:
+        backfill = store.backfill_availability()
+        if backfill["exact_rounds"] or backfill["approx_daily_rows"]:
+            log(f"Availability 回填完成：{backfill}")
+        do_netbox_sync(store, cfg)
         run_round(store, cfg)
         store.run_aggregation()
         return 0
 
     if cfg["dashboard"].get("password") in ("", "請改成你的密碼"):
         log("警告：Dashboard 密碼還是範例值，請改 config.json 的 dashboard.password")
+    # Dashboard 先 listen；回填與 NetBox 同步移到背景，避免啟動時連不上。
     server = dashboard.serve(store, base_cfg)
     log(f"Dashboard 啟動：http://{cfg['dashboard'].get('bind', '0.0.0.0')}"
         f":{cfg['dashboard'].get('port', 8080)}/")
+
+    def startup_tasks():
+        started = time.time()
+        try:
+            backfill = store.backfill_availability()
+            if backfill["exact_rounds"] or backfill["approx_daily_rows"]:
+                log(f"Availability 回填完成：{backfill}，"
+                    f"耗時 {time.time() - started:.1f}s")
+            sync_started = time.time()
+            if do_netbox_sync(store, cfg):
+                log(f"啟動 NetBox 同步耗時 {time.time() - sync_started:.1f}s")
+        except Exception as e:
+            log(f"啟動背景工作失敗：{e}")
+    threading.Thread(target=startup_tasks, daemon=True,
+                     name="startup-tasks").start()
 
     last_sync = store.get_setting_overrides().get(
         "_runtime.last_netbox_sync_ts") or time.time()
