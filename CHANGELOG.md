@@ -28,7 +28,7 @@
 
 | v1.8.3 | 2026-12-20 23:59 | `8869de2` | Dashboard 版面：新增 Performance 風險來源面板（Baseline／路徑延遲／Loss-Jitter／Down／No data）與需要關注清單（異常置頂、目前延遲、Baseline P95 倍率、觸發來源、持續時間）；移除 Dashboard 上 NTT-GIN SLA 比較分頁與顯示 |
 
-| v1.8.9 | 2026-12-21 12:15 | `pending` | 修復 filterChip 缺失造成 innerHTML null、Daily 載入中斷、KPI 點擊不捲動、設備清單不顯示；Back to top 移至最右；Event Log 補建既有 Down 事件並加中英日韓語言切換 |
+| v1.8.9 | 2026-12-21 12:15 | `b7d1a07` | 修復 filterChip 缺失造成 innerHTML null、Daily 載入中斷、KPI 點擊不捲動、設備清單不顯示；Back to top 移至最右；Event Log 補建既有 Down 事件並加中英日韓語言切換 |
 | v1.8.8 | 2026-12-21 12:03 | `d9c2317` | Log 自動輪替：執行中 monitor.log 超過 10MB 只留尾端 2MB；start.sh 啟動時封存舊 log 並保留最近 7 份 |
 | v1.8.7 | 2026-12-21 12:00 | `b286804` | Event Log：Down 開案、Up 後穩定 30 分鐘結案、期間 flap 合併同一 event；Cause／Ticket Number／Count SLA Y-N／Note 人工編輯（Admin），Viewer 唯讀 |
 | v1.8.6 | 2026-12-21 11:50 | `d3aff60` | 參考中華電信 EyeSee WAN dashboard：新增高延遲 Top 10／高 Loss Top 10 排行（只看 Performance=Yes 設備，點設備進 Performance 頁）；SNMP 開通後可換成頻寬使用率排行 |
