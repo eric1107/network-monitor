@@ -1065,13 +1065,30 @@ class Storage:
             elif row["recovered_since"] and ts - row["recovered_since"] >= 1800:
                 self._conn.execute("""UPDATE incidents SET status='closed',closed_ts=? WHERE id=?""",
                     (row["recovered_since"] + 1800, row["id"]))
+    def _seed_open_incidents_locked(self):
+        rows = self._conn.execute("""SELECT t.id,s.ts FROM targets t
+            JOIN samples_1min s ON s.target_id=t.id AND s.ts=(
+              SELECT MAX(ts) FROM samples_1min WHERE target_id=t.id)
+            WHERE t.enabled=1 AND s.state='down' AND NOT EXISTS(
+              SELECT 1 FROM incidents i WHERE i.target_id=t.id
+              AND i.status IN ('open','recovering'))""").fetchall()
+        for row in rows:
+            ev = self._conn.execute("""SELECT start_ts FROM performance_events
+                WHERE target_id=? AND peak_state='down' AND end_ts IS NULL
+                ORDER BY start_ts DESC LIMIT 1""", (row["id"],)).fetchone()
+            start = ev["start_ts"] if ev else row["ts"]
+            self._conn.execute("""INSERT INTO incidents(target_id,status,start_ts,last_down_ts,down_minutes)
+                VALUES(?,'open',?,?,?)""", (row["id"], start, row["ts"], max(1,(row["ts"]-start)//60)))
+        if rows: self._conn.commit()
     def list_incidents(self, status="all", limit=500):
         sql = """SELECT i.*,t.name,t.group_site,t.group_region_tag,t.role
                  FROM incidents i JOIN targets t ON t.id=i.target_id"""
         args=[]
         if status != "all": sql += " WHERE i.status=?"; args.append(status)
         sql += " ORDER BY i.start_ts DESC LIMIT ?"; args.append(limit)
-        with self._lock: return [dict(r) for r in self._conn.execute(sql,args)]
+        with self._lock:
+            self._seed_open_incidents_locked()
+            return [dict(r) for r in self._conn.execute(sql,args)]
     def update_incident(self, incident_id, cause, ticket_number, count_sla, note, updated_by):
         with self._lock:
             self._conn.execute("""UPDATE incidents SET cause=?,ticket_number=?,count_sla=?,note=?,
