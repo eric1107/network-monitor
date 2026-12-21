@@ -218,6 +218,15 @@ CREATE TABLE IF NOT EXISTS app_settings (
     value_json TEXT NOT NULL,
     updated_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS incidents (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, target_id INTEGER NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open', severity TEXT NOT NULL DEFAULT 'critical',
+    start_ts INTEGER NOT NULL, closed_ts INTEGER, last_down_ts INTEGER,
+    recovered_since INTEGER, flap_count INTEGER NOT NULL DEFAULT 1,
+    down_minutes INTEGER NOT NULL DEFAULT 0, cause TEXT DEFAULT '未知',
+    ticket_number TEXT DEFAULT '', count_sla INTEGER NOT NULL DEFAULT 1,
+    note TEXT DEFAULT '', updated_by TEXT DEFAULT '', updated_at INTEGER);
+CREATE INDEX IF NOT EXISTS idx_incidents_target_status ON incidents(target_id,status);
 CREATE TABLE IF NOT EXISTS users (
     id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL,
     password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'viewer',
@@ -994,6 +1003,7 @@ class Storage:
                 for sample, state, reason, baseline in classified:
                     self._increment_availability_locked(sample, state)
                     self._update_event_locked(sample, state, reason, baseline)
+                    self._update_incident_locked(sample, state)
                 # Site Service Availability：任一設備連得到，Site 不算 Down。
                 targets = {
                     row["id"]: row for row in self._conn.execute(
@@ -1036,6 +1046,37 @@ class Storage:
             self._conn.commit()
             return counts
 
+    def _update_incident_locked(self, sample, state):
+        ts = sample["ts"]; tid = sample["target_id"]
+        row = self._conn.execute("""SELECT * FROM incidents WHERE target_id=?
+            AND status IN ('open','recovering') ORDER BY id DESC LIMIT 1""", (tid,)).fetchone()
+        if state == "down":
+            if row:
+                flap = row["flap_count"] + (1 if row["status"] == "recovering" else 0)
+                self._conn.execute("""UPDATE incidents SET status='open',last_down_ts=?,
+                    recovered_since=NULL,flap_count=?,down_minutes=down_minutes+1 WHERE id=?""",
+                    (ts, flap, row["id"]))
+            else:
+                self._conn.execute("""INSERT INTO incidents(target_id,status,start_ts,last_down_ts,down_minutes)
+                    VALUES(?,'open',?,?,1)""", (tid, ts, ts))
+        elif row:
+            if row["status"] == "open":
+                self._conn.execute("""UPDATE incidents SET status='recovering',recovered_since=? WHERE id=?""", (ts, row["id"]))
+            elif row["recovered_since"] and ts - row["recovered_since"] >= 1800:
+                self._conn.execute("""UPDATE incidents SET status='closed',closed_ts=? WHERE id=?""",
+                    (row["recovered_since"] + 1800, row["id"]))
+    def list_incidents(self, status="all", limit=500):
+        sql = """SELECT i.*,t.name,t.group_site,t.group_region_tag,t.role
+                 FROM incidents i JOIN targets t ON t.id=i.target_id"""
+        args=[]
+        if status != "all": sql += " WHERE i.status=?"; args.append(status)
+        sql += " ORDER BY i.start_ts DESC LIMIT ?"; args.append(limit)
+        with self._lock: return [dict(r) for r in self._conn.execute(sql,args)]
+    def update_incident(self, incident_id, cause, ticket_number, count_sla, note, updated_by):
+        with self._lock:
+            self._conn.execute("""UPDATE incidents SET cause=?,ticket_number=?,count_sla=?,note=?,
+                updated_by=?,updated_at=? WHERE id=?""",
+                (cause,ticket_number,1 if count_sla else 0,note,updated_by,int(time.time()),incident_id));self._conn.commit()
     def backfill_availability(self):
         """回填尚在 1 分鐘保留期內的狀態；更舊彙總以 approx 補每日計數。"""
         with self._lock:

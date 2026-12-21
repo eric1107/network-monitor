@@ -82,7 +82,7 @@ th{color:var(--muted);font-weight:600}tr:hover{background:#1a2029}
 <div style="display:flex;gap:10px;align-items:center"><label style="display:inline-flex;gap:6px;align-items:center">🌐 <select id="langSel" aria-label="Language" style="background:#161b22;color:#e6edf3;border:1px solid #30363d;border-radius:7px;padding:7px"><option value="zh-TW">繁體中文</option><option value="en">English</option><option value="ja">日本語</option><option value="ko">한국어</option></select></label><a class="btn" id="adminLink" href="/admin">⚙ 後台管理與設定</a><a class="btn" href="/logout">登出</a></div></div>
 <div class="nav">
 <button data-view="overview" class="active" onclick="showView('overview')">Availability 總覽</button>
-<button data-view="report" onclick="showView('report')">Availability 清單</button>
+<button data-view="report" onclick="showView('report')">Availability 清單</button><a class="btn" href="/events">Event Log</a>
 </div>
 
 <section id="view-overview">
@@ -932,6 +932,19 @@ document.addEventListener('DOMContentLoaded',()=>{
 
 
 
+EVENTS_HTML = """<!DOCTYPE html><html lang="zh-TW"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Event Log</title>
+<style>body{font-family:system-ui;background:#0d1117;color:#e6edf3;margin:24px}a{color:#58a6ff}table{width:100%;border-collapse:collapse;background:#161b22}th,td{padding:8px;border-bottom:1px solid #30363d;text-align:left;vertical-align:top}input,select{background:#0d1117;color:#e6edf3;border:1px solid #30363d;border-radius:6px;padding:6px}button{background:#1f6feb;color:#fff;border:0;border-radius:6px;padding:7px 10px;cursor:pointer}.muted{color:#8b949e}.open{color:#f85149}.recovering{color:#d29922}.closed{color:#3fb950}</style></head>
+<body><p><a href="/">← 回總覽</a></p><h1>Event Log</h1><p class="muted">Down 開案；Up 後穩定 30 分鐘才結案，期間再 Down 合併同一 event 並累計 flap。</p>
+<label>狀態 <select id="status" onchange="load()"><option value="all">全部</option><option value="open">Open</option><option value="recovering">Recovering</option><option value="closed">Closed</option></select></label>
+<div id="list" style="margin-top:14px">載入中…</div>
+<script>
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const dt=v=>v?new Date(v*1000).toLocaleString():'—';let me={};
+async function load(){me=await(await fetch('/api/me')).json();const rows=await(await fetch('/api/events?status='+status.value)).json();
+list.innerHTML='<table><tr><th>ID</th><th>設備 / Site</th><th>Status</th><th>Created</th><th>Closed</th><th>Down / Flap</th><th>Cause</th><th>Ticket</th><th>Count SLA</th><th>Note</th><th></th></tr>'+rows.map(r=>`<tr><td>${r.id}</td><td><a href="/target?id=${r.target_id}">${esc(r.name)}</a><div class="muted">${esc(r.group_site||'')} · ${esc(r.group_region_tag||'')}</div></td><td class="${r.status}">${r.status}</td><td>${dt(r.start_ts)}</td><td>${dt(r.closed_ts)}</td><td>${r.down_minutes} 分 / ${r.flap_count}</td><td><input id="cause-${r.id}" value="${esc(r.cause)}" ${me.role!=='admin'?'disabled':''}></td><td><input id="ticket-${r.id}" value="${esc(r.ticket_number)}" ${me.role!=='admin'?'disabled':''}></td><td><select id="sla-${r.id}" ${me.role!=='admin'?'disabled':''}><option value="1" ${r.count_sla?'selected':''}>Y</option><option value="0" ${!r.count_sla?'selected':''}>N</option></select></td><td><input id="note-${r.id}" value="${esc(r.note)}" ${me.role!=='admin'?'disabled':''}></td><td>${me.role==='admin'?`<button onclick="save(${r.id})">儲存</button>`:''}</td></tr>`).join('')+'</table>';}
+async function save(id){await fetch('/api/events/update',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id,cause:document.getElementById('cause-'+id).value,ticket_number:document.getElementById('ticket-'+id).value,count_sla:document.getElementById('sla-'+id).value==='1',note:document.getElementById('note-'+id).value})});load();}
+load();setInterval(load,60000);
+</script></body></html>"""
 LOGIN_HTML = """<!DOCTYPE html><html lang="zh-TW"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>登入 DC–Branch Network Monitor</title><style>body{font-family:system-ui;background:#0d1117;color:#e6edf3;display:grid;place-items:center;min-height:100vh;margin:0}.box{background:#161b22;border:1px solid #30363d;border-radius:14px;padding:28px;width:min(360px,90vw)}input{width:100%;box-sizing:border-box;margin:6px 0 14px;padding:10px;border-radius:8px;border:1px solid #30363d;background:#0d1117;color:#e6edf3}button{width:100%;padding:11px;border:0;border-radius:8px;background:#1f6feb;color:white;font-weight:700;cursor:pointer}</style></head><body><form class="box" method="post" action="/login"><h2>DC–Branch Network Monitor</h2><!--ERR--><label>Username<input name="username" autocomplete="username" required></label><label>Password<input name="password" type="password" autocomplete="current-password" required></label><button>登入</button></form></body></html>"""
 _SYNC_LOCK = threading.Lock()
 
@@ -1031,6 +1044,10 @@ def make_handler(storage, base_cfg):
             try:
                 if parsed.path == "/":
                     self._send(200, INDEX_HTML.replace("__DEFAULT_LANGUAGE__", cfg["dashboard"].get("language", "zh-TW")).replace("__THEME__", cfg["dashboard"].get("theme", "dark")))
+                elif parsed.path == "/events":
+                    self._send(200, EVENTS_HTML)
+                elif parsed.path == "/api/events":
+                    self._json(storage.list_incidents(qs.get("status", ["all"])[0]))
                 elif parsed.path == "/target":
                     self._send(200, TARGET_HTML.replace("__DEFAULT_LANGUAGE__", cfg["dashboard"].get("language", "zh-TW")).replace("__THEME__", cfg["dashboard"].get("theme", "dark")))
                 elif parsed.path == "/admin":
@@ -1157,7 +1174,12 @@ def make_handler(storage, base_cfg):
                 self._json({"error": "bad json"}, 400)
                 return
             try:
-                if parsed.path == "/api/admin/settings":
+                if parsed.path == "/api/events/update":
+                    if self._current_user()["role"] != "admin":
+                        self._json({"error": "需要 Admin 權限"}, 403); return
+                    storage.update_incident(int(data["id"]), str(data.get("cause","未知")), str(data.get("ticket_number","")), bool(data.get("count_sla", True)), str(data.get("note","")), self._current_user()["username"])
+                    self._json({"ok": True})
+                elif parsed.path == "/api/admin/settings":
                     values = settings_mod.validate_settings(
                         data.get("values") or {})
                     # SLA profile 切換時，若使用者未同時改 packet loss，
