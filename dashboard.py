@@ -100,6 +100,8 @@ th{color:var(--muted);font-weight:600}tr:hover{background:#1a2029}
 <div class="panel"><h2>依全球區域 Availability</h2><div id="regionBars"></div></div>
 </div>
 <div class="panel"><h2>Site Performance</h2><div id="siteHeatmap">載入中…</div></div>
+<div class="grid2" style="margin-top:14px"><div class="panel"><h2>高延遲 Top 10</h2><div id="topLatency">載入中…</div></div>
+<div class="panel"><h2>高 Loss Top 10</h2><div id="topLoss">載入中…</div></div></div>
 <div class="filterbar" id="deviceList"><strong>設備清單</strong><button class="btn" onclick="window.scrollTo({top:0,behavior:'smooth'})">回到頂部</button><input type="search" id="search" placeholder="搜尋設備 / Site / Location / IP" size="34">
 <span class="muted" id="filterCount"></span></div>
 <div id="content"></div>
@@ -198,6 +200,12 @@ function renderSiteHeatmap(){
   const next=rows[rows.indexOf(r)+1];if(!next||next.region!==r.region)html+='</div>';}
  document.getElementById('siteHeatmap').innerHTML=html||'<div class="muted">尚無 Performance 設備</div>';
 }
+function renderTopRankings(){
+ const devs=(overview.targets||[]).filter(t=>t.performance_monitored);
+ const table=(rows,field,unit)=>rows.length?'<table><tr><th>#</th><th>設備 / Site</th><th>狀態</th><th>'+unit+'</th></tr>'+rows.map((t,i)=>`<tr><td>${i+1}</td><td><a href="/target?id=${t.id}">${esc(t.name)}</a><div class="muted">${esc(t.group_site||'')} · ${esc(t.region_group||'')}</div></td><td><span class="${stateClass(t.state)}">${STATE_LABEL[t.state]}</span></td><td><strong>${fmt(t[field],' '+unit)}</strong></td></tr>`).join('')+'</table>':'<div class="muted">目前沒有資料</div>';
+ document.getElementById('topLatency').innerHTML=table(devs.filter(t=>t.median_ms!=null).sort((a,b)=>b.median_ms-a.median_ms).slice(0,10),'median_ms','ms');
+ document.getElementById('topLoss').innerHTML=table(devs.filter(t=>t.loss_pct>0).sort((a,b)=>b.loss_pct-a.loss_pct||(b.median_ms||0)-(a.median_ms||0)).slice(0,10),'loss_pct','%');
+}
 function renderOverview(){
  const d=overview,cur=d.current,av=d.availability;
  document.getElementById('summary').textContent=`共 ${d.total_devices} 台設備｜更新 ${new Date(d.generated_at*1000).toLocaleTimeString()}｜60 秒自動更新`;
@@ -212,7 +220,7 @@ function renderOverview(){
   <div class="num ${c[3]?stateClass(c[3]):''}">${c[1]}</div><div class="label">${c[0]}</div><div class="small">${c[2]}</div></div>`).join('');
  renderBars(document.getElementById('roleBars'),d.by_role,'role');
  renderBars(document.getElementById('regionBars'),d.by_region,'region');
- renderSiteHeatmap();
+ renderSiteHeatmap();renderTopRankings();
  renderTree();
 }
 function matches(t){
