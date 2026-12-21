@@ -10,6 +10,7 @@ import base64
 from collections import Counter
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
@@ -30,7 +31,7 @@ html[data-theme="light"] .stack{background:#e5e9ee;border-color:#c8d0da}
 html[data-theme="light"] tr:hover{background:#f0f4f8}
 html[data-theme="light"] .site-row{background:#edf2f7}html[data-theme="light"] .loc-row{background:#f7f9fb}
 html[data-theme="light"] canvas.mini{background:#f7f9fb}
-html[data-theme="light"] .hint{background:#fff4d6;border-color:#d9b45b;color:#6b4e00}
+html[data-theme="light"] .heat-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(105px,1fr));gap:7px}.heat-cell{border-radius:9px;padding:9px 7px;text-align:center;cursor:pointer;color:#101820}.heat-cell:hover{filter:brightness(1.12)}.heat-site{font-weight:750;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.heat-ms{font-size:12px}.heat-up{background:#54d17a}.heat-warning{background:#f2c94c}.heat-critical{background:#f2994a}.heat-down{background:#eb5757;color:#fff}.heat-nodata{background:#9aa4ae}.heat-region{font-weight:700;margin:12px 0 6px}.hint{background:#fff4d6;border-color:#d9b45b;color:#6b4e00}
 html[data-theme="light"] select,html[data-theme="light"] input{background:#fff!important;color:#17202a!important;border-color:#b8c4d1!important}
 
 *{box-sizing:border-box}body{font-family:system-ui,-apple-system,"Segoe UI",sans-serif;margin:0;background:var(--bg);color:var(--text)}
@@ -60,7 +61,7 @@ select,input[type=search],input[type=month]{background:var(--panel);color:var(--
 .legend{display:flex;gap:14px;flex-wrap:wrap;color:var(--muted);font-size:13px;margin:8px 0}
 .dot{display:inline-block;width:11px;height:11px;border-radius:50%;margin-right:7px;vertical-align:-1px}
 .dot.up{background:var(--green)}.dot.warning{background:var(--yellow)}.dot.critical{background:var(--orange)}.dot.down{background:var(--red)}.dot.nodata{background:var(--gray)}
-.hint{background:#2b2111;border:1px solid #6b4e16;color:#f2cc60;border-radius:9px;padding:10px 13px;margin:8px 0;font-size:14px}
+.heat-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(105px,1fr));gap:7px}.heat-cell{border-radius:9px;padding:9px 7px;text-align:center;cursor:pointer;color:#101820}.heat-cell:hover{filter:brightness(1.12)}.heat-site{font-weight:750;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.heat-ms{font-size:12px}.heat-up{background:#54d17a}.heat-warning{background:#f2c94c}.heat-critical{background:#f2994a}.heat-down{background:#eb5757;color:#fff}.heat-nodata{background:#9aa4ae}.heat-region{font-weight:700;margin:12px 0 6px}.hint{background:#2b2111;border:1px solid #6b4e16;color:#f2cc60;border-radius:9px;padding:10px 13px;margin:8px 0;font-size:14px}
 .filterbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:14px 0}
 .chip{background:#1f4d7a;border:1px solid #2f6fab;border-radius:999px;padding:5px 11px;font-size:13px}
 .chip button{background:none;border:0;color:white;cursor:pointer;margin-left:5px}
@@ -78,7 +79,7 @@ th{color:var(--muted);font-weight:600}tr:hover{background:#1a2029}
 @media(max-width:620px){.wrap{padding:14px}.kpis{grid-template-columns:repeat(2,1fr)}canvas.mini{width:120px}}
 </style></head><body><div class="wrap">
 <div class="top"><div><h1>DC–Branch 網路監控</h1><div class="sub" id="summary">載入中…</div></div>
-<div style="display:flex;gap:10px;align-items:center"><label style="display:inline-flex;gap:6px;align-items:center">🌐 <select id="langSel" aria-label="Language" style="background:#161b22;color:#e6edf3;border:1px solid #30363d;border-radius:7px;padding:7px"><option value="zh-TW">繁體中文</option><option value="en">English</option><option value="ja">日本語</option><option value="ko">한국어</option></select></label><a class="btn" href="/admin">⚙ 後台管理與設定</a></div></div>
+<div style="display:flex;gap:10px;align-items:center"><label style="display:inline-flex;gap:6px;align-items:center">🌐 <select id="langSel" aria-label="Language" style="background:#161b22;color:#e6edf3;border:1px solid #30363d;border-radius:7px;padding:7px"><option value="zh-TW">繁體中文</option><option value="en">English</option><option value="ja">日本語</option><option value="ko">한국어</option></select></label><a class="btn" id="adminLink" href="/admin">⚙ 後台管理與設定</a><a class="btn" href="/logout">登出</a></div></div>
 <div class="nav">
 <button data-view="overview" class="active" onclick="showView('overview')">Availability 總覽</button>
 <button data-view="report" onclick="showView('report')">Availability 清單</button>
@@ -98,12 +99,8 @@ th{color:var(--muted);font-weight:600}tr:hover{background:#1a2029}
 <div class="panel"><h2>依設備類型 Availability</h2><div id="roleBars"></div></div>
 <div class="panel"><h2>依全球區域 Availability</h2><div id="regionBars"></div></div>
 </div>
-<div class="grid2" style="margin-top:14px">
-<div class="panel"><h2>Performance 風險來源</h2><div id="riskBars"></div></div>
-<div class="panel"><h2>需要關注</h2><div id="attention">載入中…</div></div>
-</div>
-<div class="filterbar" id="deviceList"><strong>設備清單</strong><button class="btn" onclick="window.scrollTo({top:0,behavior:'smooth'})">回到頂部</button><span id="filterChip"></span>
-<input type="search" id="search" placeholder="搜尋設備 / Site / Location / IP" size="34">
+<div class="panel"><h2>Site Performance</h2><div id="siteHeatmap">載入中…</div></div>
+<div class="filterbar" id="deviceList"><strong>設備清單</strong><button class="btn" onclick="window.scrollTo({top:0,behavior:'smooth'})">回到頂部</button><input type="search" id="search" placeholder="搜尋設備 / Site / Location / IP" size="34">
 <span class="muted" id="filterCount"></span></div>
 <div id="content"></div>
 </section>
@@ -194,6 +191,13 @@ function renderAttention(){
  const triggerLabel={baseline:'Baseline',path:'路徑門檻',loss_jitter:'Loss/Jitter',down:'Down',nodata:'No data'};
  document.getElementById('attention').innerHTML=rows.length?`<table><thead><tr><th>狀態</th><th>Site / 設備</th><th>延遲</th><th>Baseline P95</th><th>觸發</th><th>持續</th></tr></thead><tbody>${rows.map(t=>`<tr><td class="${stateClass(t.state)}">${STATE_LABEL[t.state]}</td><td><a href="/target?id=${t.id}">${esc(t.site||'')} / ${esc(t.name)}</a><div class="small">${esc(t.reason||'')}</div></td><td>${fmt(t.median_ms,' ms')}</td><td>${t.baseline_p95_ms==null?'learning':fmt(t.baseline_p95_ms,' ms')+(t.baseline_ratio?' · '+t.baseline_ratio.toFixed(2)+'×':'')}</td><td>${t.triggers.map(k=>triggerLabel[k]||k).join('＋')}</td><td>${durationText(t.duration_sec)}</td></tr>`).join('')}</tbody></table>`:'<div class="muted">目前沒有需要關注的異常設備。</div>';
 }
+function renderSiteHeatmap(){
+ const rows=overview.site_performance||[];let html='',last='';
+ for(const r of rows){if(r.region!==last){last=r.region;html+=`<div class="heat-region">${esc(r.region)}</div><div class="heat-grid">`;}
+  html+=`<div class="heat-cell heat-${r.state}" title="${esc(r.site)} ${r.abnormal}/${r.total} abnormal" onclick='setFilter(${JSON.stringify({kind:"site",name:r.site})})'><div class="heat-site">${esc(r.site)}</div><div class="heat-ms">${r.state==='down'?'Down':r.latency_ms==null?'No data':fmt(r.latency_ms,' ms',0)}${r.abnormal?' · '+r.abnormal+'/'+r.total:''}</div></div>`;
+  const next=rows[rows.indexOf(r)+1];if(!next||next.region!==r.region)html+='</div>';}
+ document.getElementById('siteHeatmap').innerHTML=html||'<div class="muted">尚無 Performance 設備</div>';
+}
 function renderOverview(){
  const d=overview,cur=d.current,av=d.availability;
  document.getElementById('summary').textContent=`共 ${d.total_devices} 台設備｜更新 ${new Date(d.generated_at*1000).toLocaleTimeString()}｜60 秒自動更新`;
@@ -208,7 +212,7 @@ function renderOverview(){
   <div class="num ${c[3]?stateClass(c[3]):''}">${c[1]}</div><div class="label">${c[0]}</div><div class="small">${c[2]}</div></div>`).join('');
  renderBars(document.getElementById('roleBars'),d.by_role,'role');
  renderBars(document.getElementById('regionBars'),d.by_region,'region');
- renderRisk();renderAttention();
+ renderSiteHeatmap();
  renderTree();
 }
 function matches(t){
@@ -218,6 +222,7 @@ function matches(t){
  if(filter.state&&t.state!==filter.state)return false;
  if(filter.kind==='role'&&t.role_group!==filter.name)return false;
  if(filter.kind==='region'&&t.region_group!==filter.name)return false;
+ if(filter.kind==='site'&&t.group_site!==filter.name)return false;
  return true;
 }
 function toggleKey(key){expanded.has(key)?expanded.delete(key):expanded.add(key);refreshRows();}
@@ -281,6 +286,7 @@ function renderTree(){
  document.querySelectorAll('canvas[data-mini]').forEach(cv=>drawMini(cv,mini[cv.dataset.mini]));
 }
 async function load(){
+ fetch('/api/me').then(r=>r.json()).then(u=>{if(u.role!=='admin')document.getElementById('adminLink').style.display='none'}).catch(()=>{});
  try{
   const r=await fetch(`/api/overview?period=${period}&mode=${mode}`);
   overview=await r.json();
@@ -383,7 +389,7 @@ html[data-theme="light"] .stack{background:#e5e9ee;border-color:#c8d0da}
 html[data-theme="light"] tr:hover{background:#f0f4f8}
 html[data-theme="light"] .site-row{background:#edf2f7}html[data-theme="light"] .loc-row{background:#f7f9fb}
 html[data-theme="light"] canvas.mini{background:#f7f9fb}
-html[data-theme="light"] .hint{background:#fff4d6;border-color:#d9b45b;color:#6b4e00}
+html[data-theme="light"] .heat-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(105px,1fr));gap:7px}.heat-cell{border-radius:9px;padding:9px 7px;text-align:center;cursor:pointer;color:#101820}.heat-cell:hover{filter:brightness(1.12)}.heat-site{font-weight:750;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.heat-ms{font-size:12px}.heat-up{background:#54d17a}.heat-warning{background:#f2c94c}.heat-critical{background:#f2994a}.heat-down{background:#eb5757;color:#fff}.heat-nodata{background:#9aa4ae}.heat-region{font-weight:700;margin:12px 0 6px}.hint{background:#fff4d6;border-color:#d9b45b;color:#6b4e00}
 html[data-theme="light"] select,html[data-theme="light"] input{background:#fff!important;color:#17202a!important;border-color:#b8c4d1!important}
 
 *{box-sizing:border-box}body{font-family:system-ui,sans-serif;margin:0;background:var(--bg);color:var(--text)}
@@ -606,7 +612,7 @@ html[data-theme="light"] .stack{background:#e5e9ee;border-color:#c8d0da}
 html[data-theme="light"] tr:hover{background:#f0f4f8}
 html[data-theme="light"] .site-row{background:#edf2f7}html[data-theme="light"] .loc-row{background:#f7f9fb}
 html[data-theme="light"] canvas.mini{background:#f7f9fb}
-html[data-theme="light"] .hint{background:#fff4d6;border-color:#d9b45b;color:#6b4e00}
+html[data-theme="light"] .heat-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(105px,1fr));gap:7px}.heat-cell{border-radius:9px;padding:9px 7px;text-align:center;cursor:pointer;color:#101820}.heat-cell:hover{filter:brightness(1.12)}.heat-site{font-weight:750;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.heat-ms{font-size:12px}.heat-up{background:#54d17a}.heat-warning{background:#f2c94c}.heat-critical{background:#f2994a}.heat-down{background:#eb5757;color:#fff}.heat-nodata{background:#9aa4ae}.heat-region{font-weight:700;margin:12px 0 6px}.hint{background:#fff4d6;border-color:#d9b45b;color:#6b4e00}
 html[data-theme="light"] select,html[data-theme="light"] input{background:#fff!important;color:#17202a!important;border-color:#b8c4d1!important}
 
 *{box-sizing:border-box}body{font-family:system-ui,sans-serif;margin:0;background:var(--bg);color:var(--text)}
@@ -657,6 +663,12 @@ tr:hover{background:#1a2029}.off{color:#777}.src{color:var(--blue)}.source{font-
 <p class="source">Catalog／Site／Location 可輸入新名稱建立分組；Location 是機房名稱，之後與溫控整合時用它對房間。</p>
 </section>
 
+<section class="panel"><h2>User 管理</h2>
+<div class="grid"><div class="field"><label>Username</label><input id="u-name"></div>
+<div class="field"><label>Password</label><input id="u-pass" type="password"></div>
+<div class="field"><label>Role</label><select id="u-role"><option value="viewer">Viewer</option><option value="admin">Admin</option></select></div></div>
+<div class="actions"><button onclick="addUser()">新增 User</button><span id="userMsg" class="msg"></span></div>
+<div id="users" style="margin-top:14px">載入中…</div></section>
 <section class="panel"><h2>監控設備清單 <span id="count" class="source"></span></h2>
 <div id="regionTabs" style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0"></div>
 <div class="field" style="max-width:520px"><label>篩選</label>
@@ -777,6 +789,15 @@ async function syncNow(){
  msg.textContent=`同步完成：共 ${d.total} 台（${Object.entries(d.by_role).map(([k,v])=>k+' '+v).join('、')}）`;
  await loadSettings();await loadTargets();
 }
+async function togglePerf(id,enabled){await post('/api/admin/performance-toggle',{id,enabled:!!enabled});await loadTargets();}
+async function loadUsers(){
+ const users=await(await fetch('/api/admin/users')).json();
+ document.getElementById('users').innerHTML='<table><tr><th>Username</th><th>Role</th><th>狀態</th><th>最後登入</th><th>操作</th></tr>'+users.map(u=>`<tr><td>${esc(u.username)}</td><td>${u.role}</td><td>${u.enabled?'啟用':'停用'}</td><td>${u.last_login?new Date(u.last_login*1000).toLocaleString():'—'}</td><td><button class="plain" onclick="updateUser(${u.id},'${u.role==='admin'?'viewer':'admin'}',null)">改 ${u.role==='admin'?'Viewer':'Admin'}</button> <button class="plain" onclick="updateUser(${u.id},null,${u.enabled?'false':'true'})">${u.enabled?'停用':'啟用'}</button> <button class="plain" onclick="resetUser(${u.id})">重設密碼</button> <button class="danger" onclick="deleteUser(${u.id})">刪除</button></td></tr>`).join('')+'</table>';
+}
+async function addUser(){const d=await post('/api/admin/users',{username:document.getElementById('u-name').value,password:document.getElementById('u-pass').value,role:document.getElementById('u-role').value});document.getElementById('userMsg').textContent=d.error||'已新增';if(!d.error)loadUsers();}
+async function updateUser(id,role,enabled){await post('/api/admin/users/update',{id,role,enabled});loadUsers();}
+async function resetUser(id){const password=prompt('新密碼（至少 8 碼）');if(password)await post('/api/admin/users/update',{id,password});}
+async function deleteUser(id){if(confirm('刪除此 user？')){await post('/api/admin/users/delete',{id});loadUsers();}}
 async function loadTargets(){
  all=await(await fetch('/api/admin/targets')).json();
  const fill=(id,values)=>document.getElementById(id).innerHTML=[...new Set(values.filter(Boolean))].map(v=>`<option value="${esc(v)}">`).join('');
@@ -801,12 +822,12 @@ function renderTargets(){
  const q=document.getElementById('filter').value.toLowerCase();
  const rows=all.filter(t=>(regionFilter==='All'||regionGroup(t)===regionFilter)&&(!q||[t.name,t.ip,t.group_site,t.location,t.location_path,t.region_path,t.group_region_tag,t.source].join(' ').toLowerCase().includes(q)));
  document.getElementById('count').textContent=`共 ${all.length} 台（啟用 ${all.filter(t=>t.enabled).length}）`+(q?`，篩選後 ${rows.length} 台`:'');
- let html='<table><tr><th>名稱</th><th>IP</th><th>Catalog</th><th>Region</th><th>Site</th><th>Location</th><th>Rack</th><th>型號</th><th>來源</th><th>狀態</th><th>操作</th></tr>';
+ let html='<table><tr><th>名稱</th><th>IP</th><th>Catalog</th><th>Region</th><th>Site</th><th>Location</th><th>Rack</th><th>型號</th><th>來源</th><th>狀態</th><th>Performance</th><th>操作</th></tr>';
  for(const t of rows){
   html+=`<tr class="${t.enabled?'':'off'}"><td>${esc(t.name)}</td><td>${esc(t.ip)}</td><td>${esc(t.group_region_tag)}</td><td>${esc(t.region_path)}</td>
   <td>${esc((t.site_group&&t.site_group!==t.group_site)?t.site_group+' / '+t.group_site:t.group_site)}</td>
   <td>${esc(t.location_path||t.location)}</td><td>${esc(t.rack)}</td><td>${esc(t.device_model)}</td>
-  <td class="src">${esc(t.source)}</td><td>${t.enabled?'啟用':'停用'}</td>
+  <td class="src">${esc(t.source)}</td><td>${t.enabled?'啟用':'停用'}</td><td><button class="plain" onclick="togglePerf(${t.id},${t.performance_monitored?0:1})">${t.performance_monitored?'Yes':'No'}</button></td>
   <td><button class="plain" onclick="toggle(${t.id},${t.enabled?0:1})">${t.enabled?'停用':'啟用'}</button>
   <button class="danger" onclick="del(${t.id},'${esc(t.name).replace(/'/g,"\\'")}')">刪除</button></td></tr>`;
  }
@@ -829,7 +850,7 @@ async function del(id,name){
  if(!confirm('刪除 '+name+'？量測歷史也會一起刪除。\n（netbox/csv 來源下次同步/匯入會再回來）'))return;
  await post('/api/admin/delete',{id});loadTargets();
 }
-loadSettings();loadTargets();
+loadSettings();loadTargets();loadUsers();
 </script><script>
 const DEFAULT_LANG='__DEFAULT_LANGUAGE__';
 const NM_LANG=localStorage.getItem('nm_lang')||DEFAULT_LANG||'zh-TW';
@@ -903,6 +924,7 @@ document.addEventListener('DOMContentLoaded',()=>{
 
 
 
+LOGIN_HTML = """<!DOCTYPE html><html lang="zh-TW"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>登入 DC–Branch Network Monitor</title><style>body{font-family:system-ui;background:#0d1117;color:#e6edf3;display:grid;place-items:center;min-height:100vh;margin:0}.box{background:#161b22;border:1px solid #30363d;border-radius:14px;padding:28px;width:min(360px,90vw)}input{width:100%;box-sizing:border-box;margin:6px 0 14px;padding:10px;border-radius:8px;border:1px solid #30363d;background:#0d1117;color:#e6edf3}button{width:100%;padding:11px;border:0;border-radius:8px;background:#1f6feb;color:white;font-weight:700;cursor:pointer}</style></head><body><form class="box" method="post" action="/login"><h2>DC–Branch Network Monitor</h2><!--ERR--><label>Username<input name="username" autocomplete="username" required></label><label>Password<input name="password" type="password" autocomplete="current-password" required></label><button>登入</button></form></body></html>"""
 _SYNC_LOCK = threading.Lock()
 
 
@@ -912,6 +934,29 @@ def make_handler(storage, base_cfg):
     expected = "Basic " + base64.b64encode(
         f"{username}:{password}".encode()).decode() if password else None
 
+    overview_cache = {}
+    overview_lock = threading.Lock()
+    def cached_overview(period, mode):
+        key = (period, mode); now = time.time()
+        with overview_lock:
+            item = overview_cache.get(key)
+            if item and now - item[0] < 50:
+                return item[1]
+            if item:
+                if not item[2]:
+                    item[2] = True
+                    def refresh():
+                        try:
+                            data = storage.overview(period, mode)
+                            with overview_lock: overview_cache[key] = [time.time(), data, False]
+                        except Exception:
+                            with overview_lock:
+                                if key in overview_cache: overview_cache[key][2] = False
+                    threading.Thread(target=refresh, daemon=True).start()
+                return item[1]
+        data = storage.overview(period, mode)
+        with overview_lock: overview_cache[key] = [time.time(), data, False]
+        return data
     def effective_cfg():
         cfg = settings_mod.effective_config(
             base_cfg, storage.get_setting_overrides())
@@ -922,9 +967,19 @@ def make_handler(storage, base_cfg):
         def log_message(self, *args):
             pass
 
+        def _current_user(self):
+            cookie = self.headers.get("Cookie", "")
+            token = ""
+            for part in cookie.split(";"):
+                if part.strip().startswith("nm_session="):
+                    token = part.strip().split("=", 1)[1]
+            session = storage.get_session(token)
+            if session: return session
+            if expected is None or self.headers.get("Authorization", "") == expected:
+                return {"username": username or "admin", "role": "admin"}
+            return None
         def _auth_ok(self):
-            return expected is None or \
-                self.headers.get("Authorization", "") == expected
+            return self._current_user() is not None
 
         def _send(self, code, body, content_type="text/html; charset=utf-8"):
             data = body.encode("utf-8") if isinstance(body, str) else body
@@ -938,17 +993,29 @@ def make_handler(storage, base_cfg):
             self._send(code, json.dumps(data, ensure_ascii=False),
                        "application/json; charset=utf-8")
 
-        def _require_auth(self):
-            if self._auth_ok():
+        def _require_auth(self, admin=False):
+            user = self._current_user()
+            if user and (not admin or user["role"] == "admin"):
                 return True
-            self.send_response(401)
-            self.send_header(
-                "WWW-Authenticate", 'Basic realm="network-monitor"')
-            self.end_headers()
+            if user:
+                self._json({"error": "需要 Admin 權限"}, 403); return False
+            if self.path.startswith("/api/"):
+                self._json({"error": "未登入"}, 401)
+            else:
+                self.send_response(302); self.send_header("Location", "/login"); self.end_headers()
             return False
 
         def do_GET(self):
-            if not self._require_auth():
+            if self.path == "/login":
+                self._send(200, LOGIN_HTML); return
+            if self.path == "/logout":
+                cookie = self.headers.get("Cookie", ""); token = ""
+                for part in cookie.split(";"):
+                    if part.strip().startswith("nm_session="): token = part.strip().split("=",1)[1]
+                storage.delete_session(token)
+                self.send_response(302); self.send_header("Location", "/login")
+                self.send_header("Set-Cookie", "nm_session=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax"); self.end_headers(); return
+            if not self._require_auth(admin=self.path.startswith("/admin") or self.path.startswith("/api/admin/")):
                 return
             parsed = urlparse(self.path)
             qs = parse_qs(parsed.query)
@@ -960,10 +1027,14 @@ def make_handler(storage, base_cfg):
                     self._send(200, TARGET_HTML.replace("__DEFAULT_LANGUAGE__", cfg["dashboard"].get("language", "zh-TW")).replace("__THEME__", cfg["dashboard"].get("theme", "dark")))
                 elif parsed.path == "/admin":
                     self._send(200, ADMIN_HTML.replace("__DEFAULT_LANGUAGE__", cfg["dashboard"].get("language", "zh-TW")).replace("__THEME__", cfg["dashboard"].get("theme", "dark")))
+                elif parsed.path == "/api/me":
+                    self._json(self._current_user())
+                elif parsed.path == "/api/admin/users":
+                    self._json(storage.list_users())
                 elif parsed.path == "/api/overview":
-                    data = storage.overview(
+                    data = dict(cached_overview(
                         qs.get("period", ["day"])[0],
-                        qs.get("mode", ["rolling"])[0])
+                        qs.get("mode", ["rolling"])[0]))
                     data["web_scheme"] = cfg["dashboard"].get(
                         "device_web_scheme", "https")
                     self._json(data)
@@ -1055,7 +1126,19 @@ def make_handler(storage, base_cfg):
                 self._json({"error": str(exc)}, 500)
 
         def do_POST(self):
-            if not self._require_auth():
+            if self.path == "/login":
+                length = int(self.headers.get("Content-Length", 0))
+                form = parse_qs(self.rfile.read(length).decode("utf-8"))
+                name = form.get("username", [""])[0]; pwd = form.get("password", [""])[0]
+                user = storage.authenticate_user(name, pwd)
+                if not user and password and name == username and pwd == password:
+                    user = {"username": username, "role": "admin"}
+                if not user:
+                    self._send(401, LOGIN_HTML.replace("<!--ERR-->", "<p style='color:#f85149'>帳號或密碼錯誤</p>")); return
+                token = storage.create_session(user["username"], user["role"])
+                self.send_response(302); self.send_header("Location", "/")
+                self.send_header("Set-Cookie", f"nm_session={token}; Path=/; Max-Age=604800; HttpOnly; SameSite=Lax"); self.end_headers(); return
+            if not self._require_auth(admin=self.path.startswith("/api/admin/")):
                 return
             parsed = urlparse(self.path)
             try:
@@ -1139,6 +1222,15 @@ def make_handler(storage, base_cfg):
                     storage.set_target_enabled(
                         int(data["id"]), bool(data.get("enabled")))
                     self._json({"ok": True})
+                elif parsed.path == "/api/admin/performance-toggle":
+                    storage.set_target_performance(int(data["id"]), bool(data.get("enabled"))); self._json({"ok": True})
+                elif parsed.path == "/api/admin/users":
+                    uid = storage.create_user(str(data.get("username","")).strip(), str(data.get("password","")), str(data.get("role","viewer")))
+                    self._json({"ok": True, "id": uid})
+                elif parsed.path == "/api/admin/users/update":
+                    storage.update_user(int(data["id"]), data.get("role"), data.get("enabled"), data.get("password")); self._json({"ok": True})
+                elif parsed.path == "/api/admin/users/delete":
+                    storage.delete_user(int(data["id"])); self._json({"ok": True})
                 elif parsed.path == "/api/admin/delete":
                     storage.delete_target(int(data["id"]))
                     self._json({"ok": True})

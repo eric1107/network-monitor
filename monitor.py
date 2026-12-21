@@ -172,7 +172,7 @@ def main():
 
     last_sync = store.get_setting_overrides().get(
         "_runtime.last_netbox_sync_ts") or time.time()
-    last_maintenance = 0
+    last_maintenance = time.time()  # 啟動先讓第一屏/第一輪跑完，維護延後
     was_netbox_enabled = bool(cfg["netbox"].get("enabled"))
     try:
         while True:

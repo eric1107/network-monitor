@@ -9,6 +9,8 @@
 
 from datetime import datetime, timedelta, timezone
 import sqlite3
+import hashlib
+import secrets
 import statistics
 import threading
 import time
@@ -216,6 +218,14 @@ CREATE TABLE IF NOT EXISTS app_settings (
     value_json TEXT NOT NULL,
     updated_at INTEGER NOT NULL
 );
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT UNIQUE NOT NULL,
+    password_hash TEXT NOT NULL, role TEXT NOT NULL DEFAULT 'viewer',
+    enabled INTEGER NOT NULL DEFAULT 1, last_login INTEGER,
+    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY, username TEXT NOT NULL, role TEXT NOT NULL,
+    expires_at INTEGER NOT NULL, created_at INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS idx_samples_ts ON samples_1min(ts);
 CREATE INDEX IF NOT EXISTS idx_agg5_ts ON agg_5min(ts);
 CREATE INDEX IF NOT EXISTS idx_agg1h_ts ON agg_1hour(ts);
@@ -293,6 +303,12 @@ class Storage:
                 if col not in agg_cols:
                     self._conn.execute(
                         f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
+        if "performance_monitored" not in cols:
+            self._conn.execute("ALTER TABLE targets ADD COLUMN performance_monitored INTEGER NOT NULL DEFAULT 0")
+            self._conn.execute("""UPDATE targets SET performance_monitored=1
+                WHERE role IN ('SD-WAN Router','Core Router','Collapsed Core Router')""")
+        if "performance_override" not in cols:
+            self._conn.execute("ALTER TABLE targets ADD COLUMN performance_override INTEGER NOT NULL DEFAULT 0")
         self._conn.commit()
 
     def _tz(self):
@@ -423,6 +439,11 @@ class Storage:
                            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?,?)""",
                         values + (source, key[0], now, now),
                     )
+            for t in targets:
+                perf = 1 if t.get("role") in ("SD-WAN Router", "Core Router", "Collapsed Core Router") else 0
+                self._conn.execute("""UPDATE targets SET performance_monitored=?
+                    WHERE source=? AND source_id=? AND name=? AND performance_override=0""",
+                    (perf, source, str(t.get("source_id", "")), t["name"]))
             # 同 source 但這次清單沒有的 → 停用
             rows = self._conn.execute(
                 "SELECT id, source_id, name FROM targets WHERE source=? AND enabled=1",
@@ -503,6 +524,80 @@ class Storage:
                 (1 if enabled else 0, int(time.time()), target_id),
             )
             self._conn.commit()
+
+    def set_target_performance(self, target_id, enabled):
+        with self._lock:
+            self._conn.execute("""UPDATE targets SET performance_monitored=?,
+                performance_override=1, updated_at=? WHERE id=?""",
+                (1 if enabled else 0, int(time.time()), target_id));self._conn.commit()
+
+    @staticmethod
+    def _hash_password(password, salt=None):
+        salt = salt or secrets.token_hex(16)
+        digest = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), 200000).hex()
+        return f"pbkdf2_sha256$200000${salt}${digest}"
+
+    def list_users(self):
+        with self._lock:
+            return [dict(r) for r in self._conn.execute(
+                "SELECT id,username,role,enabled,last_login,created_at,updated_at FROM users ORDER BY username")]
+    def create_user(self, username, password, role):
+        if role not in ("admin", "viewer"): raise ValueError("role 必須是 admin/viewer")
+        if len(password) < 8: raise ValueError("密碼至少 8 碼")
+        now=int(time.time())
+        with self._lock:
+            cur=self._conn.execute("""INSERT INTO users(username,password_hash,role,enabled,created_at,updated_at)
+                VALUES(?,?,?,1,?,?)""",(username,self._hash_password(password),role,now,now));self._conn.commit();return cur.lastrowid
+    def update_user(self, user_id, role=None, enabled=None, password=None):
+        with self._lock:
+            row=self._conn.execute("SELECT username FROM users WHERE id=?",(user_id,)).fetchone()
+            if not row: raise ValueError("找不到 user")
+            if role is not None:
+                if role not in ("admin","viewer"): raise ValueError("role 必須是 admin/viewer")
+                self._conn.execute("UPDATE users SET role=? WHERE id=?",(role,user_id))
+            if enabled is not None:
+                self._conn.execute("UPDATE users SET enabled=? WHERE id=?",(1 if enabled else 0,user_id))
+                if not enabled: self._conn.execute("DELETE FROM sessions WHERE username=?",(row["username"],))
+            if password:
+                if len(password)<8: raise ValueError("密碼至少 8 碼")
+                self._conn.execute("UPDATE users SET password_hash=? WHERE id=?",(self._hash_password(password),user_id))
+                self._conn.execute("DELETE FROM sessions WHERE username=?",(row["username"],))
+            self._conn.execute("UPDATE users SET updated_at=? WHERE id=?",(int(time.time()),user_id));self._conn.commit()
+    def delete_user(self, user_id):
+        with self._lock:
+            row=self._conn.execute("SELECT username FROM users WHERE id=?",(user_id,)).fetchone()
+            if row: self._conn.execute("DELETE FROM sessions WHERE username=?",(row["username"],))
+            self._conn.execute("DELETE FROM users WHERE id=?",(user_id,));self._conn.commit()
+    def authenticate_user(self, username, password):
+        with self._lock:
+            row=self._conn.execute("SELECT * FROM users WHERE username=? AND enabled=1",(username,)).fetchone()
+            if not row: return None
+            try:
+                _a,_i,salt,_d=row["password_hash"].split("$",3)
+                ok=secrets.compare_digest(self._hash_password(password,salt),row["password_hash"])
+            except Exception: ok=False
+            if not ok: return None
+            self._conn.execute("UPDATE users SET last_login=? WHERE id=?",(int(time.time()),row["id"]));self._conn.commit()
+            return {"username":row["username"],"role":row["role"]}
+    def create_session(self, username, role):
+        token=secrets.token_urlsafe(32);now=int(time.time())
+        with self._lock:
+            self._conn.execute("DELETE FROM sessions WHERE expires_at<?",(now,))
+            self._conn.execute("INSERT INTO sessions VALUES(?,?,?,?,?)",
+                (hashlib.sha256(token.encode()).hexdigest(),username,role,now+7*86400,now));self._conn.commit()
+        return token
+    def get_session(self, token):
+        if not token: return None
+        with self._lock:
+            row=self._conn.execute("SELECT username,role,expires_at FROM sessions WHERE token_hash=?",
+                (hashlib.sha256(token.encode()).hexdigest(),)).fetchone()
+            if not row or row["expires_at"]<int(time.time()): return None
+            return dict(row)
+    def delete_session(self, token):
+        if token:
+            with self._lock:
+                self._conn.execute("DELETE FROM sessions WHERE token_hash=?",
+                    (hashlib.sha256(token.encode()).hexdigest(),));self._conn.commit()
 
     def delete_target(self, target_id):
         """刪除 target 與其量測歷史（僅供後台手動刪除）。"""
@@ -1560,7 +1655,29 @@ class Storage:
                         "[NTT路徑參考]", "[路徑門檻]"),
                     "duration_sec": target.get("state_duration_sec"),
                 })
+        perf_sites = {}
+        order_map = {"up": 0, "nodata": 1, "warning": 2, "critical": 3, "down": 4}
+        for t in targets:
+            if not t.get("performance_monitored"):
+                continue
+            key = (t["region_group"], t.get("group_site") or "（未命名 Site）")
+            item = perf_sites.setdefault(key, {"region": key[0], "site": key[1], "total": 0, "abnormal": 0, "latencies": [], "loss": [], "jitter": [], "states": []})
+            item["total"] += 1; item["states"].append(t["state"])
+            if t["state"] != "up": item["abnormal"] += 1
+            if t.get("median_ms") is not None: item["latencies"].append(t["median_ms"])
+            if t.get("loss_pct") is not None: item["loss"].append(t["loss_pct"])
+            if t.get("jitter_ms") is not None: item["jitter"].append(t["jitter_ms"])
+        site_performance = []
+        for item in perf_sites.values():
+            states = item.pop("states"); lat = sorted(item.pop("latencies")); loss = item.pop("loss"); jit = item.pop("jitter")
+            if states and all(x == "down" for x in states): state = "down"
+            elif states and all(x == "nodata" for x in states): state = "nodata"
+            else: state = max((x for x in states if x != "down"), key=lambda x: order_map[x], default="down")
+            item.update({"state": state, "latency_ms": lat[len(lat)//2] if lat else None, "loss_pct": max(loss) if loss else None, "jitter_ms": max(jit) if jit else None})
+            site_performance.append(item)
+        site_performance.sort(key=lambda x: (region_order.get(x["region"], 99), x["site"]))
         return {
+            "site_performance": site_performance,
             "bounds": bounds, "generated_at": int(time.time()),
             "performance_risk": risk, "attention": attention,
             "total_devices": len(targets), "current": current,
