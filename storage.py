@@ -257,6 +257,7 @@ class Storage:
             merged.update(self.sla_cfg["latency_by_region_ms"])
             self.sla_cfg["latency_by_region_ms"] = merged
         self._baseline_cache = {}
+        self._baseline_cache_day = None
         self._lock = threading.Lock()
         self._conn = sqlite3.connect(db_path, check_same_thread=False)
         self._conn.row_factory = sqlite3.Row
@@ -328,6 +329,7 @@ class Storage:
         with self._lock:
             if performance != self.performance_cfg:
                 self._baseline_cache.clear()
+                self._baseline_cache_day = None
             self.performance_cfg = performance
             self.sla_cfg = sla
 
@@ -588,39 +590,43 @@ class Storage:
             "crit_ms": crit,
         }
 
-    def _baseline_locked(self, target_id, ts):
+    def _preload_baselines_locked(self, ts):
+        """一次批次計算全部設備 baseline，避免回填時逐台逐小時掃 DB。"""
         cfg = self.performance_cfg
-        local = self._local_dt(ts)
-        day_type = "weekend" if local.weekday() >= 5 else "weekday"
-        cache_key = (target_id, local.strftime("%Y-%m-%d"), day_type, local.hour)
-        if cache_key in self._baseline_cache:
-            return self._baseline_cache[cache_key]
         days = int(cfg.get("baseline_days") or 28)
+        grouped = {}
         rows = self._conn.execute(
-            """SELECT ts, median_ms FROM agg_5min
-               WHERE target_id=? AND ts>=? AND ts<? AND median_ms IS NOT NULL
-               ORDER BY ts""",
-            (target_id, ts - days * 86400, ts - 86400),
-        ).fetchall()
-        values = []
+            """SELECT target_id, ts, median_ms FROM agg_5min
+               WHERE ts>=? AND ts<? AND median_ms IS NOT NULL""",
+            (ts - days * 86400, ts - 86400)).fetchall()
         for row in rows:
-            row_local = self._local_dt(row["ts"])
-            row_type = "weekend" if row_local.weekday() >= 5 else "weekday"
-            hour_diff = min(abs(row_local.hour - local.hour),
-                            24 - abs(row_local.hour - local.hour))
-            if row_type == day_type and hour_diff <= 1:
-                values.append(row["median_ms"])
-        baseline = None
-        if len(values) >= 30:
-            baseline = {
-                "median_ms": statistics.median(values),
-                "p95_ms": _percentile(values, 95),
-                "samples": len(values),
-                "day_type": day_type,
-                "hour": local.hour,
-            }
-        self._baseline_cache[cache_key] = baseline
-        return baseline
+            local = self._local_dt(row["ts"])
+            day_type = "weekend" if local.weekday() >= 5 else "weekday"
+            # 同時間 baseline 使用目標小時 ±1，因此每筆資料貢獻三個小時桶。
+            for hour in ((local.hour - 1) % 24, local.hour,
+                         (local.hour + 1) % 24):
+                grouped.setdefault(
+                    (row["target_id"], day_type, hour), []).append(
+                        row["median_ms"])
+        self._baseline_cache = {}
+        for (target_id, day_type, hour), values in grouped.items():
+            if len(values) >= 30:
+                self._baseline_cache[(target_id, day_type, hour)] = {
+                    "median_ms": statistics.median(values),
+                    "p95_ms": _percentile(values, 95),
+                    "samples": len(values),
+                    "day_type": day_type,
+                    "hour": hour,
+                }
+        self._baseline_cache_day = self._local_dt(ts).strftime("%Y-%m-%d")
+
+    def _baseline_locked(self, target_id, ts):
+        local = self._local_dt(ts)
+        day = local.strftime("%Y-%m-%d")
+        if self._baseline_cache_day != day:
+            self._preload_baselines_locked(int(time.time()))
+        day_type = "weekend" if local.weekday() >= 5 else "weekday"
+        return self._baseline_cache.get((target_id, day_type, local.hour))
 
     def baseline(self, target_id, ts=None):
         with self._lock:

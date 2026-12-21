@@ -272,11 +272,13 @@ function renderTree(){
 }
 async function load(){
  try{
-  const [r,rm]=await Promise.all([
-   fetch(`/api/overview?period=${period}&mode=${mode}`),fetch('/api/mini')]);
-  overview=await r.json();mini=await rm.json();
+  const r=await fetch(`/api/overview?period=${period}&mode=${mode}`);
+  overview=await r.json();
+  if(overview.error)throw new Error(overview.error);
   if(overview.web_scheme)webScheme=overview.web_scheme;
   renderOverview();
+  // Mini 圖在 KPI/清單顯示後再載入，不阻塞首屏。
+  fetch('/api/mini').then(x=>x.json()).then(d=>{mini=d;renderTree();}).catch(()=>{});
  }catch(e){document.getElementById('summary').textContent='載入失敗：'+e;}
 }
 async function loadReport(){
