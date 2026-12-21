@@ -28,7 +28,7 @@
 
 | v1.8.3 | 2026-12-20 23:59 | `8869de2` | Dashboard 版面：新增 Performance 風險來源面板（Baseline／路徑延遲／Loss-Jitter／Down／No data）與需要關注清單（異常置頂、目前延遲、Baseline P95 倍率、觸發來源、持續時間）；移除 Dashboard 上 NTT-GIN SLA 比較分頁與顯示 |
 
-| v1.8.4 | 2026-12-21 10:22 | `07a21f2` | 啟動加速：Dashboard 先啟動 listen，Availability 回填與 NetBox 同步改背景執行並記錄耗時；baseline 改批次預載快取、mini 圖不阻塞首屏、Tree 動態原因文字四語翻譯補齊；分項 Availability 大字成績、Risk 計數修正、KPI 跳轉＋Back to top、Availability List 改名、Baseline/門檻虛線、後台日夜主題、Path Reference 只留 NTT-GIN、Admin Region tabs，修正移除 SLA 分頁後 showView 仍引用 view-sla 的 JS 錯誤 |
+| v1.8.4 | 2026-12-21 10:22 | `4f6c6e7` | 啟動加速：Dashboard 先啟動 listen，Availability 回填與 NetBox 同步改背景執行並記錄耗時；baseline 改批次預載快取、mini 圖不阻塞首屏、Tree 動態原因文字四語翻譯補齊；分項 Availability 大字成績、Risk 計數修正、KPI 跳轉＋Back to top、Availability List 改名、Baseline/門檻虛線、後台日夜主題、Path Reference 只留 NTT-GIN、Admin Region tabs，修正移除 SLA 分頁後 showView 仍引用 view-sla 的 JS 錯誤 |
 
 ## 備註
 
